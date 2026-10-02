@@ -668,6 +668,51 @@ func TestProcessTooManyRequestsDecreasesRate(t *testing.T) {
 	}
 }
 
+func TestProcessTooManyRequestsIgnoresErrorPage(t *testing.T) {
+	// A 429 challenge page is served as HTML and contains links of its own; none
+	// of them belong to the crawled site and none may be enqueued.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusTooManyRequests)
+		io.WriteString(w, `<html><body><a href="/enable-cookies">Enable cookies</a></body></html>`)
+	}))
+	defer server.Close()
+
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:    server.URL,
+		UserAgent:  "test",
+		OutputFile: t.TempDir() + "/test.csv",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := &Crawler{
+		cfg:        cfg,
+		httpClient: &http.Client{},
+		rateLimiter: &RateLimiter{
+			rate:        maxReqsPerSecond,
+			initialRate: maxReqsPerSecond,
+			stopCh:      make(chan struct{}),
+		},
+		stats:    NewStats(),
+		resultCh: make(chan BrokenLink, 1),
+		linkCh:   make(chan Link, 8),
+		visited:  sync.Map{},
+	}
+
+	c.process(Link{URL: server.URL, Type: LinkTypeHyperlink})
+
+	if got := c.visitedCount.Load(); got != 0 {
+		t.Errorf("links enqueued from 429 body = %d; want 0", got)
+	}
+	select {
+	case res := <-c.resultCh:
+		t.Errorf("unexpected broken-link result for 429: %+v", res)
+	default:
+	}
+}
+
 func TestMimeType(t *testing.T) {
 	c := &Crawler{}
 	tests := []struct{ in, want string }{

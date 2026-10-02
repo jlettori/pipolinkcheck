@@ -187,7 +187,13 @@ func (c *Crawler) process(link Link) {
 
 	switch resp.StatusCode {
 	case http.StatusTooManyRequests:
+		// Throttled by the origin: back the rate off and stop here. The body of
+		// a 429 is a rate-limit or bot-challenge page rather than site content,
+		// so it must never be counted as a visited resource nor tokenised for
+		// links below, which would enqueue the challenge page's own links.
 		c.rateLimiter.Decrease()
+
+		return
 
 	default:
 		if resp.StatusCode >= 400 {
