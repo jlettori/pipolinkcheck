@@ -174,14 +174,17 @@ func (c *Crawler) process(link Link) {
 	// Servers that don't implement HEAD commonly answer 405/501 even though the
 	// resource itself is fine, so verify asset links with GET before declaring them broken.
 	if link.Type != LinkTypeHyperlink && (resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
-		resp.Body.Close()
+		drainAndClose(resp)
 		resp = c.do(link, "GET")
 		if resp == nil {
 			return
 		}
 	}
 
-	defer resp.Body.Close()
+	// Reading the remainder of the body (capped) and closing lets the transport
+	// return the connection to the idle pool for reuse, so early returns on error
+	// and redirect responses no longer force a fresh TCP/TLS handshake per link.
+	defer drainAndClose(resp)
 
 	contentType := resp.Header.Get("Content-Type")
 
@@ -203,6 +206,15 @@ func (c *Crawler) process(link Link) {
 		}
 	}
 
+	// A 3xx reaching here is one we deliberately did not follow: the target
+	// landed outside the allowed prefixes, hit an excluded prefix, or the chain
+	// exceeded maxRedirects (see CheckRedirect). That is a scope decision rather
+	// than a fault in the link, so it is skipped silently instead of being
+	// reported as a broken link or parsed as page content.
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return
+	}
+
 	mimeType := c.mimeType(contentType)
 	c.stats.RecordMime(mimeType)
 
@@ -221,6 +233,20 @@ func (c *Crawler) process(link Link) {
 	} else if link.SourcePage == "" {
 		c.reportError(link, ErrorCode(resp.StatusCode), "initial URL is not an HTML page")
 	}
+}
+
+// drainAndClose discards up to maxDrainSize unread body bytes and closes the
+// body. Net/http can only return a connection to the idle pool for reuse once
+// its body has been read to EOF, so draining before closing avoids a new
+// TCP/TLS handshake for every subsequent link. The cap keeps a large unread
+// body from being downloaded in full just to reuse the connection. A nil resp
+// or body is a no-op.
+func drainAndClose(resp *http.Response) {
+	if resp == nil || resp.Body == nil {
+		return
+	}
+	io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainSize))
+	resp.Body.Close()
 }
 
 // statusMessage returns a human-readable description for an error code. Defined

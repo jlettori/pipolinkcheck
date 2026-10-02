@@ -26,6 +26,7 @@ const (
 	backoffMax       = 2 * time.Second                                  // backoffMax caps the delay between retries.
 	maxRedirects     = 10                                               // maxRedirects caps the number of redirects followed per request.
 	maxBodySize      = 10 * 1024 * 1024                                 // maxBodySize caps the number of HTML bytes parsed for links.
+	maxDrainSize     = 64 * 1024                                        // maxDrainSize caps the bytes read from an unread body so its connection can be reused.
 	minWorkers       = 2                                                // minWorkers is the minimum number of crawl worker goroutines.
 	maxWorkers       = 16                                               // maxWorkers is the maximum number of crawl worker goroutines.
 	minReqsPerSecond = 2                                                // minReqsPerSecond is the lowest permitted requests-per-second rate.

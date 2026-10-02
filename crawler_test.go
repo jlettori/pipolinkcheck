@@ -713,6 +713,84 @@ func TestProcessTooManyRequestsIgnoresErrorPage(t *testing.T) {
 	}
 }
 
+// A redirect we decline to follow is a scope decision, not a fault in the link:
+// it must produce no CSV row, no MIME record, and no links parsed from the
+// redirect body.
+func TestProcessSkipsOutOfScopeRedirectSilently(t *testing.T) {
+	// An HTML target on a host outside the allowed scope, reached only by
+	// redirect. Its body is a full page of links that must not be crawled.
+	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		io.WriteString(w, `<html><body><a href="/leaked">Should not be crawled</a></body></html>`)
+	}))
+	defer external.Close()
+
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, external.URL+"/landing", http.StatusFound)
+	}))
+	defer origin.Close()
+
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:    origin.URL,
+		UserAgent:  "test",
+		OutputFile: t.TempDir() + "/test.csv",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := mustNewCrawler(t, cfg)
+	defer c.Close()
+
+	c.process(Link{URL: origin.URL, Type: LinkTypeHyperlink})
+
+	select {
+	case res := <-c.resultCh:
+		t.Errorf("out-of-scope redirect reported as broken link: %+v", res)
+	default:
+	}
+	if got := c.visitedCount.Load(); got != 0 {
+		t.Errorf("links enqueued from redirect body = %d; want 0", got)
+	}
+	if total := c.stats.totalErrors; total != 0 {
+		t.Errorf("errors recorded for out-of-scope redirect = %d; want 0", total)
+	}
+	if mimes := c.stats.resourcesByMime; len(mimes) != 0 {
+		t.Errorf("MIME records for out-of-scope redirect = %v; want none", mimes)
+	}
+}
+
+// countingBody records how many times it was closed.
+type countingBody struct {
+	*strings.Reader
+	closed int
+}
+
+func (cb *countingBody) Close() error {
+	cb.closed++
+	return nil
+}
+
+func TestDrainAndClose(t *testing.T) {
+	rc := &countingBody{Reader: strings.NewReader("payload bytes")}
+	resp := &http.Response{Body: rc}
+
+	drainAndClose(resp)
+
+	if rc.closed != 1 {
+		t.Errorf("Close calls = %d; want 1", rc.closed)
+	}
+	// Reading to EOF is what allows net/http to pool the connection for reuse.
+	if n := rc.Len(); n != 0 {
+		t.Errorf("unread bytes after drain = %d; want 0", n)
+	}
+}
+
+func TestDrainAndCloseHandlesNil(t *testing.T) {
+	drainAndClose(nil)
+	drainAndClose(&http.Response{})
+}
+
 func TestMimeType(t *testing.T) {
 	c := &Crawler{}
 	tests := []struct{ in, want string }{
