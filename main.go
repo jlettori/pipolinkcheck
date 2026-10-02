@@ -1,11 +1,20 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 )
 
+// abortExitCode is the conventional shell status for a process terminated by
+// SIGINT (128 + 2), used when an interrupt aborts the crawl.
+const abortExitCode = 130
+
 // main parses flags, initialises the crawler, and orchestrates the crawl lifecycle.
+// An interrupt aborts the run: results collected so far are flushed and the
+// process exits non-zero to signal that the crawl did not complete.
 func main() {
 	cfg, err := NewConfig()
 	if err != nil {
@@ -20,8 +29,20 @@ func main() {
 		os.Exit(1)
 	}
 
-	crawler := NewCrawler(cfg, resultW)
-	defer crawler.Close()
+	// The first interrupt cancels the crawl so in-flight requests are dropped
+	// and buffered CSV rows are flushed; a second interrupt is left to the
+	// default handler, which kills the process immediately.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
-	crawler.Run()
+	crawler := NewCrawler(ctx, cfg, resultW)
+	runErr := crawler.Run()
+	// Close explicitly rather than via defer: os.Exit below skips deferred
+	// calls, and the flush of buffered results must happen either way.
+	crawler.Close()
+
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "crawl aborted: %v\n", runErr)
+		os.Exit(abortExitCode)
+	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -15,11 +16,12 @@ import (
 
 // Crawler manages the state, concurrency, and rate limiting of the crawl.
 type Crawler struct {
-	cfg         *Config       // holds the crawl configuration.
-	httpClient  *http.Client  // performs HTTP requests with scope and TLS settings applied.
-	rateLimiter *RateLimiter  // throttles requests to the configured rate.
-	resultW     *resultWriter // writes broken-link records to the CSV output.
-	stats       *Stats        // accumulates crawl counters.
+	ctx         context.Context // cancelled to abort the crawl; stops discovery and in-flight requests.
+	cfg         *Config         // holds the crawl configuration.
+	httpClient  *http.Client    // performs HTTP requests with scope and TLS settings applied.
+	rateLimiter *RateLimiter    // throttles requests to the configured rate.
+	resultW     *resultWriter   // writes broken-link records to the CSV output.
+	stats       *Stats          // accumulates crawl counters.
 
 	visited      sync.Map        // tracks URLs that have already been enqueued.
 	visitedCount atomic.Int64    // number of unique links enqueued.
@@ -40,10 +42,17 @@ type Link struct {
 }
 
 // NewCrawler creates a fully initialised Crawler from a Config, writing broken
-// link results to the provided result writer. The caller owns resultW and is
-// responsible for closing it (Crawler.Close closes it alongside the crawler).
-func NewCrawler(cfg *Config, resultW *resultWriter) *Crawler {
+// link results to the provided result writer. Cancelling ctx aborts the crawl:
+// no further links are discovered and in-flight requests are cancelled. The
+// caller owns resultW and is responsible for closing it (Crawler.Close closes
+// it alongside the crawler).
+func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawler {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	return &Crawler{
+		ctx:         ctx,
 		cfg:         cfg,
 		httpClient:  newHTTPClient(cfg.allowedURL, cfg.excludedURL, cfg.InsecureTLS),
 		rateLimiter: NewRateLimiter(cfg.MaxReqs),
@@ -63,9 +72,11 @@ func (c *Crawler) Close() {
 	}
 }
 
-// Run starts the worker goroutines, seeds the crawl, and blocks until all links are processed.
-// After Run returns the link and result channels are closed.
-func (c *Crawler) Run() {
+// Run starts the worker goroutines, seeds the crawl, and blocks until all links
+// are processed. After Run returns the link and result channels are closed.
+// It returns the context error if the crawl was aborted by cancellation, in
+// which case results collected so far have still been flushed to disk.
+func (c *Crawler) Run() error {
 	c.consumerWg.Go(func() {
 		for res := range c.resultCh {
 			c.resultW.writeBrokenLink(res)
@@ -94,11 +105,13 @@ func (c *Crawler) Run() {
 		log.Printf("Failed to create stats log file: %v", err)
 		c.stats.Print(os.Stdout)
 
-		return
+		return c.requestContext().Err()
 	}
 
 	c.stats.Print(io.MultiWriter(os.Stdout, logFile))
 	logFile.Close()
+
+	return c.requestContext().Err()
 }
 
 // sanitizeLog neutralises control characters in remote-controlled strings
@@ -116,14 +129,46 @@ func sanitizeLog(s string) string {
 	}, s)
 }
 
+// requestContext returns the crawler's context, substituting
+// context.Background() when none was set so a partially constructed Crawler
+// still performs requests. http.NewRequestWithContext rejects a nil context.
+func (c *Crawler) requestContext() context.Context {
+	if c.ctx == nil {
+		return context.Background()
+	}
+
+	return c.ctx
+}
+
+// cancelled reports whether the crawl has been aborted. A Crawler built without
+// a context (as tests do when constructing one directly) is never cancelled.
+func (c *Crawler) cancelled() bool {
+	if c.ctx == nil {
+		return false
+	}
+
+	return c.ctx.Err() != nil
+}
+
 // worker is the main loop of a crawl goroutine: it consumes links and spawns a
 // processing goroutine for each, so the worker immediately returns to draining
 // linkCh. Processing enqueues newly discovered links on the same channel, so
 // when the buffer is full the processing goroutines block on send while the
 // worker pool keeps receiving; processing inline could instead leave every
 // worker blocked on a send with a full buffer and no receiver left to drain it.
+//
+// After cancellation the worker keeps draining linkCh but discards each link,
+// balancing its WaitGroup increment. It must not simply return on cancellation:
+// a link still sitting in the buffer has an outstanding wg count that only
+// processAndDone or this loop can balance, so exiting early would strand it and
+// hang Run's wg.Wait.
 func (c *Crawler) worker() {
 	for link := range c.linkCh {
+		if c.cancelled() {
+			c.wg.Done()
+
+			continue
+		}
 		c.rateLimiter.Wait()
 		go c.processAndDone(link)
 	}
@@ -151,6 +196,12 @@ func (c *Crawler) safeProcess(link Link) {
 
 // process fetches a single link, checks its status, and optionally parses its HTML for more links.
 func (c *Crawler) process(link Link) {
+	// Drop work once cancelled rather than reporting every remaining link as a
+	// failed request, which would flood the CSV with rows caused by the abort.
+	if c.cancelled() {
+		return
+	}
+
 	if c.cfg.Verbose {
 		log.Printf("Crawling: %s", sanitizeLog(link.URL))
 	}
@@ -274,8 +325,10 @@ func (c *Crawler) mimeType(contentType string) string {
 }
 
 // enqueueLink sends a link to the channel unless it has already been visited.
+// It is a no-op once the context is cancelled, so an aborted crawl stops
+// discovering new links instead of filling the queue with work nobody will do.
 func (c *Crawler) enqueueLink(l Link) {
-	if c.atLinkLimit() {
+	if c.cancelled() || c.atLinkLimit() {
 		return
 	}
 
@@ -283,7 +336,15 @@ func (c *Crawler) enqueueLink(l Link) {
 		c.visitedCount.Add(1)
 		c.stats.RecordLink(l.Type)
 		c.wg.Add(1)
-		c.linkCh <- l
+
+		select {
+		case c.linkCh <- l:
+		case <-c.ctx.Done():
+			// Cancelled while blocked on a full queue: undo the WaitGroup
+			// increment, otherwise Run's wg.Wait never completes. The link
+			// stays marked visited, so it is not re-queued on a resumed crawl.
+			c.wg.Done()
+		}
 	}
 }
 

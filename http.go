@@ -81,15 +81,17 @@ func pathHasPrefix(path, prefix string) bool {
 }
 
 // do sends a single request for the link, reporting any failure via reportError.
-// It returns nil when the request could not be built or performed.
+// It returns nil when the request could not be built or performed, or when the
+// crawl was cancelled (which is not a fault in the link and is not reported).
 func (c *Crawler) do(link Link, method string) *http.Response {
 	var resp *http.Response
 	var err error
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		// Build a fresh request per attempt: an http.Request must not be
-		// reused across client.Do calls.
-		req, reqErr := http.NewRequest(method, link.URL, nil)
+		// reused across client.Do calls. The crawler context is attached so an
+		// abort cancels in-flight requests instead of waiting out the timeout.
+		req, reqErr := http.NewRequestWithContext(c.requestContext(), method, link.URL, nil)
 		if reqErr != nil {
 			c.reportError(link, errCodeRequestConstruction, reqErr.Error())
 
@@ -99,6 +101,11 @@ func (c *Crawler) do(link Link, method string) *http.Response {
 
 		if resp, err = c.httpClient.Do(req); err == nil {
 			return resp
+		}
+
+		if c.cancelled() {
+			// The failure is our own cancellation, not a broken link.
+			return nil
 		}
 
 		if !isRetryable(err) || attempt == maxRetries {

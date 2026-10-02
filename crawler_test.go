@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -21,7 +22,7 @@ func mustNewCrawler(t *testing.T, cfg *Config) *Crawler {
 	if err != nil {
 		t.Fatalf("newResultWriter() unexpected error: %v", err)
 	}
-	return NewCrawler(cfg, rw)
+	return NewCrawler(t.Context(), cfg, rw)
 }
 
 func TestNewCrawler(t *testing.T) {
@@ -789,6 +790,179 @@ func TestDrainAndClose(t *testing.T) {
 func TestDrainAndCloseHandlesNil(t *testing.T) {
 	drainAndClose(nil)
 	drainAndClose(&http.Response{})
+}
+
+// An aborted crawl must return promptly, report the cancellation, and still
+// flush the rows collected before the abort. It must never hang: every queued
+// link carries a WaitGroup count that has to be balanced for Run to finish.
+func TestRunAbortsCleanlyOnCancellation(t *testing.T) {
+	release := make(chan struct{})
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			for i := range 200 {
+				fmt.Fprintf(w, `<a href="/page/%d">p%d</a>`, i, i)
+			}
+			return
+		}
+		hits.Add(1)
+		<-release
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	outputFile := t.TempDir() + "/aborted.csv"
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:    server.URL,
+		UserAgent:  "test",
+		Workers:    2,
+		OutputFile: outputFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	rw, err := newResultWriter(outputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewCrawler(ctx, cfg, rw)
+
+	// Cancel once the crawl is genuinely in flight.
+	go func() {
+		for hits.Load() == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		cancel()
+	}()
+
+	runErr := c.Run()
+	close(release)
+
+	if runErr == nil {
+		t.Fatal("Run() = nil; want context.Canceled after an aborted crawl")
+	}
+	if !errors.Is(runErr, context.Canceled) {
+		t.Errorf("Run() error = %v; want context.Canceled", runErr)
+	}
+
+	// The abort must drop the queued backlog instead of crawling through it:
+	// the 200 discovered links are all enqueued up front, but only a handful
+	// should ever have been requested.
+	if got := hits.Load(); got >= 200 {
+		t.Errorf("links requested = %d; want the backlog dropped, not crawled", got)
+	}
+
+	// Closing after an aborted run must not hang and must leave a readable CSV.
+	c.Close()
+	records, err := readCSV(outputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) < 1 {
+		t.Error("expected at least the header row after an aborted run")
+	}
+}
+
+// Cancelling must not be recorded as a broken link: the requests that were cut
+// short are our own doing, not faults in the crawled site.
+func TestProcessAfterCancellationReportsNothing(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:    server.URL,
+		UserAgent:  "test",
+		OutputFile: t.TempDir() + "/test.csv",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	rw, err := newResultWriter(cfg.OutputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewCrawler(ctx, cfg, rw)
+	defer c.Close()
+
+	c.process(Link{URL: server.URL + "/missing", Type: LinkTypeHyperlink})
+
+	select {
+	case res := <-c.resultCh:
+		t.Errorf("cancelled request reported as broken link: %+v", res)
+	default:
+	}
+	if total := c.stats.totalErrors; total != 0 {
+		t.Errorf("errors recorded after cancellation = %d; want 0", total)
+	}
+}
+
+// enqueueLink blocks while the queue is full. Cancelling must release it and
+// undo the WaitGroup increment it already made, otherwise a producer parked
+// mid-send keeps Run's wg.Wait from ever completing.
+func TestEnqueueLinkUnblocksOnCancellation(t *testing.T) {
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:    "https://example.com",
+		UserAgent:  "test",
+		OutputFile: t.TempDir() + "/test.csv",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	rw, err := newResultWriter(cfg.OutputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewCrawler(ctx, cfg, rw)
+	defer c.Close()
+
+	// Fill the queue so the enqueue below has nowhere to go and must block.
+	for range cap(c.linkCh) {
+		c.linkCh <- Link{URL: "https://example.com/filler"}
+	}
+
+	enqueued := make(chan struct{})
+	go func() {
+		c.enqueueLink(Link{URL: "https://example.com/blocked", Type: LinkTypeHyperlink})
+		close(enqueued)
+	}()
+
+	select {
+	case <-enqueued:
+		t.Fatal("enqueueLink returned while the queue was full; the blocked-send path was not exercised")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	cancel()
+
+	select {
+	case <-enqueued:
+	case <-time.After(10 * time.Second):
+		t.Fatal("enqueueLink did not return after cancellation")
+	}
+
+	// The WaitGroup increment made by the abandoned enqueue must have been
+	// undone, or wg.Wait never returns.
+	waited := make(chan struct{})
+	go func() {
+		c.wg.Wait()
+		close(waited)
+	}()
+	select {
+	case <-waited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("wg.Wait did not return: the abandoned enqueue leaked its WaitGroup count")
+	}
 }
 
 func TestMimeType(t *testing.T) {
