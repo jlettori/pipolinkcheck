@@ -15,25 +15,26 @@ import (
 )
 
 const (
-	appPrefix        = "pipolinkcheck"                                  // appPrefix is the application name, used in default filenames.
-	defaultBaseURL   = "https://example.com/"                           // defaultBaseURL is the base URL used when none is provided.
-	defaultUserAgent = "Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)" // defaultUserAgent is sent with every HTTP request.
-	linkQueueSize    = 10000                                            // linkQueueSize is the buffered size of the discovered-link channel.
-	resultsQueueSize = 100                                              // resultsQueueSize is the buffered size of the broken-link channel.
-	requestTimeout   = 15 * time.Second                                 // requestTimeout bounds each individual HTTP request.
-	maxRetries       = 3                                                // maxRetries is the number of retry attempts after a transient request failure.
-	backoffBase      = 200 * time.Millisecond                           // backoffBase is the initial delay before the first retry.
-	backoffMax       = 2 * time.Second                                  // backoffMax caps the delay between retries.
-	maxRedirects     = 10                                               // maxRedirects caps the number of redirects followed per request.
-	maxBodySize      = 10 * 1024 * 1024                                 // maxBodySize caps the number of HTML bytes parsed for links.
-	maxDrainSize     = 64 * 1024                                        // maxDrainSize caps the bytes read from an unread body so its connection can be reused.
-	minWorkers       = 2                                                // minWorkers is the minimum number of crawl worker goroutines.
-	maxWorkers       = 16                                               // maxWorkers is the maximum number of crawl worker goroutines.
-	minReqsPerSecond = 2                                                // minReqsPerSecond is the lowest permitted requests-per-second rate.
-	maxReqsPerSecond = 20                                               // maxReqsPerSecond is the highest permitted requests-per-second rate.
-	defaultMaxLinks  = 100000                                           // defaultMaxLinks bounds the number of unique links crawled.
-	flushInterval    = 500 * time.Millisecond                           // flushInterval is how often buffered CSV results are flushed.
-	csvSeparator     = ';'                                              // csvSeparator separates fields in the output CSV file.
+	appPrefix         = "pipolinkcheck"                                  // appPrefix is the application name, used in default filenames.
+	defaultBaseURL    = "https://example.com/"                           // defaultBaseURL is the base URL used when none is provided.
+	defaultUserAgent  = "Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)" // defaultUserAgent is sent with every HTTP request.
+	linkQueueSize     = 10000                                            // linkQueueSize is the buffered size of the discovered-link channel.
+	resultsQueueSize  = 100                                              // resultsQueueSize is the buffered size of the broken-link channel.
+	requestTimeout    = 15 * time.Second                                 // requestTimeout bounds each individual HTTP request.
+	maxRetries        = 3                                                // maxRetries is the number of retry attempts after a transient request failure.
+	backoffBase       = 200 * time.Millisecond                           // backoffBase is the initial delay before the first retry.
+	backoffMax        = 2 * time.Second                                  // backoffMax caps the delay between retries.
+	maxRedirects      = 10                                               // maxRedirects caps the number of redirects followed per request.
+	maxBodySize       = 10 * 1024 * 1024                                 // maxBodySize caps the number of HTML bytes parsed for links.
+	maxDrainSize      = 64 * 1024                                        // maxDrainSize caps the bytes read from an unread body so its connection can be reused.
+	minWorkers        = 2                                                // minWorkers is the minimum number of crawl worker goroutines.
+	maxWorkers        = 16                                               // maxWorkers is the maximum number of crawl worker goroutines.
+	inFlightPerWorker = 4                                                // inFlightPerWorker bounds how many links each worker may process concurrently.
+	minReqsPerSecond  = 2                                                // minReqsPerSecond is the lowest permitted requests-per-second rate.
+	maxReqsPerSecond  = 20                                               // maxReqsPerSecond is the highest permitted requests-per-second rate.
+	defaultMaxLinks   = 100000                                           // defaultMaxLinks bounds the number of unique links crawled.
+	flushInterval     = 500 * time.Millisecond                           // flushInterval is how often buffered CSV results are flushed.
+	csvSeparator      = ';'                                              // csvSeparator separates fields in the output CSV file.
 )
 
 var (

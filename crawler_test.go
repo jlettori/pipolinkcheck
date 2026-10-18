@@ -1347,3 +1347,51 @@ func TestRunCompletesWithFullWorkQueue(t *testing.T) {
 		t.Fatal("Run deadlocked with a full link queue")
 	}
 }
+
+// Concurrency must stay within the configured permit, however many links are
+// queued: a slow server would otherwise see unbounded simultaneous requests.
+func TestProcessConcurrencyIsBounded(t *testing.T) {
+	const slow = 40 * time.Millisecond
+
+	var inFlight, peak atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			old := peak.Load()
+			if cur <= old || peak.CompareAndSwap(old, cur) {
+				break
+			}
+		}
+		time.Sleep(slow)
+		inFlight.Add(-1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:    server.URL,
+		UserAgent:  "test",
+		Workers:    2,
+		OutputFile: t.TempDir() + "/test.csv",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := mustNewCrawler(t, cfg)
+	defer c.Close()
+
+	const links = 60
+	for i := range links {
+		c.enqueueLink(Link{URL: fmt.Sprintf("%s/p%d", server.URL, i), Type: LinkTypeHyperlink})
+	}
+	c.wg.Wait()
+
+	limit := int32(cfg.Workers * inFlightPerWorker)
+	if got := peak.Load(); got > limit {
+		t.Errorf("peak concurrent requests = %d; want at most %d", got, limit)
+	}
+	if got := peak.Load(); got < 2 {
+		t.Errorf("peak concurrent requests = %d; want real parallelism (>= 2)", got)
+	}
+}

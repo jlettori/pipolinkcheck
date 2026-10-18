@@ -28,6 +28,7 @@ type Crawler struct {
 	capLogged    atomic.Bool     // records whether the link limit warning was logged.
 	wg           sync.WaitGroup  // tracks in-flight link processing.
 	consumerWg   sync.WaitGroup  // tracks the result consumer goroutine.
+	procSem      chan struct{}   // counting semaphore bounding concurrent link processing.
 	linkCh       chan Link       // delivers discovered links to workers.
 	resultCh     chan BrokenLink // delivers broken links to the consumer.
 }
@@ -60,6 +61,7 @@ func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawle
 		stats:       NewStats(),
 		linkCh:      make(chan Link, linkQueueSize),
 		resultCh:    make(chan BrokenLink, resultsQueueSize),
+		procSem:     make(chan struct{}, cfg.Workers*inFlightPerWorker),
 	}
 }
 
@@ -176,8 +178,24 @@ func (c *Crawler) worker() {
 
 // processAndDone runs safeProcess for a link and accounts for its completion.
 // Each link is counted by enqueueLink with wg.Add(1), balanced by the Done here.
+//
+// The concurrency permit is taken here, inside the spawned goroutine, and not
+// in the worker. A worker that blocked on the permit instead would stop
+// draining linkCh, while the links already processing can themselves be
+// blocked trying to send newly discovered links onto that same full queue,
+// leaving nothing able to drain it. Parking the extra goroutines on the
+// semaphore bounds the requests actually in flight (and the memory pinned by
+// their bodies), which is the resource that matters.
 func (c *Crawler) processAndDone(link Link) {
 	defer c.wg.Done()
+
+	// A nil channel blocks forever, so a Crawler built without a permit
+	// channel would hang here; treat that as an unlimited crawler.
+	if c.procSem != nil {
+		c.procSem <- struct{}{}
+		defer func() { <-c.procSem }()
+	}
+
 	c.safeProcess(link)
 }
 
