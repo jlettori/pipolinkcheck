@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os/exec"
+	"runtime"
 	"sync"
 	"time"
 
@@ -28,6 +30,10 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool) (*b
 	if parent == nil {
 		parent = context.Background()
 	}
+
+	// Reusing a real user profile requires the browser not to be running, so
+	// terminate any existing Chrome/Chromium processes before launching.
+	killExistingChrome()
 
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	if profile != "" {
@@ -119,4 +125,20 @@ func (r *browserRenderer) Fetch(parent context.Context, targetURL string, wantHT
 		contentType: contentType,
 		body:        html,
 	}, nil
+}
+
+// killExistingChrome terminates running Chrome/Chromium processes so their
+// profile directory can be opened by the renderer.
+func killExistingChrome() {
+	switch runtime.GOOS {
+	case "windows":
+		for _, name := range []string{"chrome.exe", "chromium.exe"} {
+			_ = exec.Command("taskkill", "/IM", name, "/F").Run()
+		}
+	default:
+		for _, name := range []string{"chrome", "chromium", "google-chrome", "google-chrome-stable", "chromium-browser"} {
+			_ = exec.Command("pkill", "-x", name).Run()
+		}
+	}
+	time.Sleep(1 * time.Second)
 }

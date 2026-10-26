@@ -162,13 +162,49 @@ func NewConfigWithOptions(cfg *Config) (*Config, error) {
 	}
 	cfg.LogFile = logPathForOutput(cfg.OutputFile)
 	if cfg.ChromeProfile == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			cfg.ChromeProfile = filepath.Join(home, ".config", "pipolinkcheck", "chrome-profile")
-		} else {
-			cfg.ChromeProfile = "pipolinkcheck-chrome-profile"
-		}
+		cfg.ChromeProfile = defaultChromeProfileDir()
 	}
 	return cfg, nil
+}
+
+// defaultChromeProfileDir returns the user's existing Chrome/Chromium profile
+// directory when it exists, so persisted SAML/SSO sessions can be reused.
+// Falls back to a dedicated profile dir when no system browser profile is found.
+func defaultChromeProfileDir() string {
+	home, _ := os.UserHomeDir()
+
+	candidates := []string{}
+	switch runtime.GOOS {
+	case "linux":
+		candidates = append(candidates,
+			filepath.Join(home, ".config", "google-chrome"),
+			filepath.Join(home, ".config", "chromium"),
+			filepath.Join(home, ".config", "google-chrome-stable"),
+		)
+	case "darwin":
+		candidates = append(candidates,
+			filepath.Join(home, "Library", "Application Support", "Google", "Chrome"),
+			filepath.Join(home, "Library", "Application Support", "Chromium"),
+		)
+	case "windows":
+		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+			candidates = append(candidates,
+				filepath.Join(local, "Google", "Chrome", "User Data"),
+				filepath.Join(local, "Chromium", "User Data"),
+			)
+		}
+	}
+
+	for _, c := range candidates {
+		if info, err := os.Stat(c); err == nil && info.IsDir() {
+			return c
+		}
+	}
+
+	if home != "" {
+		return filepath.Join(home, ".config", "pipolinkcheck", "chrome-profile")
+	}
+	return "pipolinkcheck-chrome-profile"
 }
 
 // parseURLList parses a comma-separated list of URL prefixes, falling back to
