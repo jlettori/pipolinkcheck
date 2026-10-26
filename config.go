@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -56,18 +57,22 @@ var tagMap = map[string]struct {
 
 // Config holds all user-configurable settings for the crawl.
 type Config struct {
-	BaseURL      string // starting URL of the crawl.
-	AllowedURLs  string // comma-separated list of allowed URL prefixes.
-	ExcludedURLs string // comma-separated list of excluded URL prefixes.
-	UserAgent    string // sent with every HTTP request.
-	MaxReqs      int    // maximum requests per second.
-	Workers      int    // number of parallel workers (0 for auto-compute).
-	MaxLinks     int    // bounds the number of unique links crawled.
-	OutputFile   string // path of the output CSV file.
-	LogFile      string // path of the stats log file.
-	Verbose      bool   // enables detailed logging output.
-	InsecureTLS  bool   // skips TLS certificate verification.
-	NoExternal   bool   // skips checking links outside the allowed prefixes.
+	BaseURL       string // starting URL of the crawl.
+	AllowedURLs   string // comma-separated list of allowed URL prefixes.
+	ExcludedURLs  string // comma-separated list of excluded URL prefixes.
+	UserAgent     string // sent with every HTTP request.
+	MaxReqs       int    // maximum requests per second.
+	Workers       int    // number of parallel workers (0 for auto-compute).
+	MaxLinks      int    // bounds the number of unique links crawled.
+	OutputFile    string // path of the output CSV file.
+	LogFile       string // path of the stats log file.
+	Verbose       bool   // enables detailed logging output.
+	InsecureTLS   bool   // skips TLS certificate verification.
+	NoExternal    bool   // skips checking links outside the allowed prefixes.
+	Render        bool   // renders pages with Chrome before extracting links.
+	ChromeProfile string // Chrome user data directory (persistent login).
+	Headed        bool   // show Chrome window (for manual login).
+	Login         bool   // open Chrome for manual login, then exit.
 
 	allowedURL  []url.URL // parsed allowed URL prefixes.
 	excludedURL []url.URL // parsed excluded URL prefixes.
@@ -107,7 +112,10 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs.BoolVar(&cfg.Verbose, "verbose", true, "detailed logging output for debugging and monitoring purposes")
 	fs.BoolVar(&cfg.InsecureTLS, "insecure-tls", false, "skips TLS certificate verification (not recommended)")
 	fs.BoolVar(&cfg.NoExternal, "no-external", false, "skips checking links outside the allowed prefixes")
-
+	fs.BoolVar(&cfg.Render, "render", false, "render pages with Chrome before extracting links (for JavaScript-generated pages)")
+	fs.StringVar(&cfg.ChromeProfile, "chrome-profile", "", "Chrome user data directory for persistent cookies/login")
+	fs.BoolVar(&cfg.Headed, "headed", false, "show Chrome window (use for manual SAML/login)")
+	fs.BoolVar(&cfg.Login, "login", false, "open Chrome to the base URL for manual login, then exit")
 	return fs
 }
 
@@ -153,7 +161,13 @@ func NewConfigWithOptions(cfg *Config) (*Config, error) {
 		cfg.OutputFile = defaultOutputFileFromURL(cfg.BaseURL)
 	}
 	cfg.LogFile = logPathForOutput(cfg.OutputFile)
-
+	if cfg.ChromeProfile == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			cfg.ChromeProfile = filepath.Join(home, ".config", "pipolinkcheck", "chrome-profile")
+		} else {
+			cfg.ChromeProfile = "pipolinkcheck-chrome-profile"
+		}
+	}
 	return cfg, nil
 }
 

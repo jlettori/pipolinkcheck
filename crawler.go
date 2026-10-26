@@ -16,12 +16,13 @@ import (
 
 // Crawler manages the state, concurrency, and rate limiting of the crawl.
 type Crawler struct {
-	ctx         context.Context // cancelled to abort the crawl; stops discovery and in-flight requests.
-	cfg         *Config         // holds the crawl configuration.
-	httpClient  *http.Client    // performs HTTP requests with scope and TLS settings applied.
-	rateLimiter *RateLimiter    // throttles requests to the configured rate.
-	resultW     *resultWriter   // writes broken-link records to the CSV output.
-	stats       *Stats          // accumulates crawl counters.
+	ctx         context.Context  // cancelled to abort the crawl; stops discovery and in-flight requests.
+	cfg         *Config          // holds the crawl configuration.
+	httpClient  *http.Client     // performs HTTP requests with scope and TLS settings applied.
+	browser     *browserRenderer // Chrome renderer used for JavaScript pages (optional).
+	rateLimiter *RateLimiter     // throttles requests to the configured rate.
+	resultW     *resultWriter    // writes broken-link records to the CSV output.
+	stats       *Stats           // accumulates crawl counters.
 
 	visited      sync.Map        // tracks URLs that have already been enqueued.
 	visitedCount atomic.Int64    // number of unique links enqueued.
@@ -52,23 +53,35 @@ func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawle
 		ctx = context.Background()
 	}
 
-	return &Crawler{
+	c := &Crawler{
 		ctx:         ctx,
 		cfg:         cfg,
 		httpClient:  newHTTPClient(cfg.allowedURL, cfg.excludedURL, cfg.InsecureTLS),
 		rateLimiter: NewRateLimiter(cfg.MaxReqs),
-		resultW:     resultW,
 		stats:       NewStats(),
 		linkCh:      make(chan Link, linkQueueSize),
 		resultCh:    make(chan BrokenLink, resultsQueueSize),
 		procSem:     make(chan struct{}, cfg.Workers*inFlightPerWorker),
 	}
+	if cfg.Render {
+		r, err := newBrowserRenderer(ctx, cfg.ChromeProfile, cfg.Headed)
+		if err != nil {
+			log.Printf("failed to start Chrome renderer: %v", err)
+		} else {
+			c.browser = r
+		}
+	}
+	c.resultW = resultW
+	return c
 }
 
 // Close releases the crawler's underlying resources (rate limiter, HTTP connections, result writer).
 func (c *Crawler) Close() {
 	c.rateLimiter.Stop()
 	c.httpClient.CloseIdleConnections()
+	if c.browser != nil {
+		c.browser.Close()
+	}
 	if err := c.resultW.Close(); err != nil {
 		log.Printf("failed to close result writer: %v", err)
 	}
@@ -214,6 +227,11 @@ func (c *Crawler) safeProcess(link Link) {
 
 // process fetches a single link, checks its status, and optionally parses its HTML for more links.
 func (c *Crawler) process(link Link) {
+	if c.cfg.Render && c.browser != nil {
+		c.processRendered(link)
+		return
+	}
+
 	// Drop work once cancelled rather than reporting every remaining link as a
 	// failed request, which would flood the CSV with rows caused by the abort.
 	if c.cancelled() {
@@ -415,4 +433,70 @@ func (c *Crawler) isAllowed(targetURL string) bool {
 	}
 
 	return false
+}
+
+// processRendered is the Chrome-based counterpart of process: it navigates with
+// Chrome (reusing persisted cookies/login) so JavaScript-generated pages and
+// authenticated intranet content are rendered before links are extracted.
+func (c *Crawler) processRendered(link Link) {
+	if c.browser == nil {
+		c.reportError(link, errCodeRequestFailed, "chrome renderer not available")
+		return
+	}
+	if c.cancelled() {
+		return
+	}
+
+	if c.cfg.Verbose {
+		log.Printf("Crawling: %s", sanitizeLog(link.URL))
+	}
+
+	if c.cfg.NoExternal && !c.isAllowed(link.URL) {
+		return
+	}
+
+	wantHTML := link.Type == LinkTypeHyperlink
+	res, err := c.browser.Fetch(c.requestContext(), link.URL, wantHTML)
+	if err != nil {
+		c.reportError(link, errCodeRequestFailed, err.Error())
+		return
+	}
+
+	statusCode := res.statusCode
+	if statusCode == 0 {
+		statusCode = http.StatusOK
+	}
+
+	switch statusCode {
+	case http.StatusTooManyRequests:
+		c.rateLimiter.Decrease()
+		return
+	default:
+		if statusCode >= 400 {
+			c.reportError(link, ErrorCode(statusCode), statusMessage(ErrorCode(statusCode)))
+			return
+		}
+	}
+
+	if statusCode >= 300 && statusCode < 400 {
+		return
+	}
+
+	mimeType := c.mimeType(res.contentType)
+	c.stats.RecordMime(mimeType)
+
+	if link.Type != LinkTypeHyperlink {
+		return
+	}
+
+	if !c.isAllowed(link.URL) {
+		return
+	}
+
+	if strings.Contains(res.contentType, "text/html") || strings.Contains(res.body, "<html") {
+		page := NewHTMLPage(c, strings.NewReader(res.body), link.URL)
+		page.ExtractLinks()
+	} else if link.SourcePage == "" {
+		c.reportError(link, ErrorCode(statusCode), "initial URL is not an HTML page")
+	}
 }

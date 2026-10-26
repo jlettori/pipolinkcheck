@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"os"
@@ -34,6 +35,21 @@ func main() {
 	// default handler, which kills the process immediately.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if cfg.Login {
+		renderer, err := newBrowserRenderer(ctx, cfg.ChromeProfile, true)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "failed to start Chrome: %v\n", err)
+			os.Exit(1)
+		}
+		if _, err := renderer.Fetch(ctx, cfg.BaseURL, true); err != nil {
+			fmt.Fprintf(os.Stderr, "failed to open base URL: %v\n", err)
+		}
+		fmt.Fprintln(os.Stderr, "Chrome opened. Complete login, then press Enter to close.")
+		bufio.NewReader(os.Stdin).ReadString('\n')
+		renderer.Close()
+		os.Exit(0)
+	}
 
 	crawler := NewCrawler(ctx, cfg, resultW)
 	runErr := crawler.Run()
