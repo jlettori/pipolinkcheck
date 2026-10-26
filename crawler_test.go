@@ -1351,7 +1351,7 @@ func TestRunCompletesWithFullWorkQueue(t *testing.T) {
 // Concurrency must stay within the configured permit, however many links are
 // queued: a slow server would otherwise see unbounded simultaneous requests.
 func TestProcessConcurrencyIsBounded(t *testing.T) {
-	const slow = 40 * time.Millisecond
+	const slow = 100 * time.Millisecond
 
 	var inFlight, peak atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1372,6 +1372,7 @@ func TestProcessConcurrencyIsBounded(t *testing.T) {
 		BaseURL:    server.URL,
 		UserAgent:  "test",
 		Workers:    2,
+		MaxReqs:    20,
 		OutputFile: t.TempDir() + "/test.csv",
 	})
 	if err != nil {
@@ -1385,7 +1386,7 @@ func TestProcessConcurrencyIsBounded(t *testing.T) {
 	for i := range links {
 		c.enqueueLink(Link{URL: fmt.Sprintf("%s/p%d", server.URL, i), Type: LinkTypeHyperlink})
 	}
-	c.wg.Wait()
+	c.Run()
 
 	limit := int32(cfg.Workers * inFlightPerWorker)
 	if got := peak.Load(); got > limit {
