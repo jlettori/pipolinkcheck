@@ -117,7 +117,13 @@ func (c *Crawler) do(link Link, method string) *http.Response {
 		// many simultaneous timeouts and avoids thundering-herd synchronisation.
 		maxDelay := min(backoffBase*(1<<attempt), backoffMax)
 		// #nosec G404 -- backoff jitter is not security-sensitive; math/rand/v2 is fine.
-		time.Sleep(time.Duration(rand.Int64N(int64(maxDelay))))
+		timer := time.NewTimer(time.Duration(rand.Int64N(int64(maxDelay))))
+		select {
+		case <-timer.C:
+		case <-c.requestContext().Done():
+			timer.Stop()
+			return nil
+		}
 	}
 
 	c.reportError(link, errCodeRequestFailed, err.Error())

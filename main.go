@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
@@ -13,21 +15,23 @@ import (
 // SIGINT (128 + 2), used when an interrupt aborts the crawl.
 const abortExitCode = 130
 
+// Version is the build version. Release builds override it through
+// -ldflags "-X main.Version=...".
+var Version = "dev"
+
 // main parses flags, initialises the crawler, and orchestrates the crawl lifecycle.
 // An interrupt aborts the run: results collected so far are flushed and the
 // process exits non-zero to signal that the crawl did not complete.
 func main() {
 	cfg, err := NewConfig()
 	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			printUsage()
+			os.Exit(0)
+		}
 		fmt.Fprintf(os.Stderr, "%v\n\n", err)
 		printUsage()
 		os.Exit(2)
-	}
-
-	resultW, err := newResultWriter(cfg.OutputFile)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
 	}
 
 	// The first interrupt cancels the crawl so in-flight requests are dropped
@@ -42,13 +46,19 @@ func main() {
 			fmt.Fprintf(os.Stderr, "failed to start Chrome: %v\n", err)
 			os.Exit(1)
 		}
-		if _, err := renderer.Fetch(ctx, cfg.BaseURL, true); err != nil {
+		if _, err := renderer.Fetch(cfg.BaseURL, true); err != nil {
 			fmt.Fprintf(os.Stderr, "failed to open base URL: %v\n", err)
 		}
 		fmt.Fprintln(os.Stderr, "Chrome opened. Complete login, then press Enter to close.")
 		bufio.NewReader(os.Stdin).ReadString('\n')
 		renderer.Close()
 		os.Exit(0)
+	}
+
+	resultW, err := newResultWriter(cfg.OutputFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		os.Exit(1)
 	}
 
 	crawler := NewCrawler(ctx, cfg, resultW)

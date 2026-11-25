@@ -23,6 +23,10 @@ A concurrent website crawler that discovers and reports broken links. It follows
 | `-verbose` | bool | `true` | Enable detailed logging |
 | `-insecure-tls` | bool | `false` | Skip TLS certificate verification |
 | `-no-external` | bool | `false` | Skip links outside allowed URL prefixes |
+| `-render` | bool | `false` | Render pages with Chrome before extracting links |
+| `-chrome-profile` | string | *(auto-detected)* | Chrome user data directory for persistent cookies/login |
+| `-headed` | bool | `false` | Show the Chrome window (for manual SAML/login) |
+| `-login` | bool | `false` | Open Chrome at the base URL for manual login, then exit |
 
 ---
 
@@ -68,18 +72,22 @@ All runtime configuration, populated from CLI flags or via `NewConfigWithOptions
 
 ```go
 type Config struct {
-    BaseURL      string   // starting URL of the crawl
-    AllowedURLs  string   // comma-separated allowed URL prefixes
-    ExcludedURLs string   // comma-separated excluded URL prefixes
-    UserAgent    string   // sent with every HTTP request
-    MaxReqs      int      // maximum requests per second
-    Workers      int      // number of parallel workers (0 = auto)
-    MaxLinks     int      // max unique links to crawl
-    OutputFile   string   // path of the output CSV file
-    LogFile      string   // path of the stats log file
-    Verbose      bool     // enables detailed logging
-    InsecureTLS  bool     // skips TLS verification
-    NoExternal   bool     // skips checking links outside allowed prefixes
+    BaseURL       string // starting URL of the crawl
+    AllowedURLs   string // comma-separated allowed URL prefixes
+    ExcludedURLs  string // comma-separated excluded URL prefixes
+    UserAgent     string // sent with every HTTP request
+    MaxReqs       int    // maximum requests per second
+    Workers       int    // number of parallel workers (0 = auto)
+    MaxLinks      int    // max unique links to crawl
+    OutputFile    string // path of the output CSV file
+    LogFile       string // path of the stats log file
+    Verbose       bool   // enables detailed logging
+    InsecureTLS   bool   // skips TLS verification
+    NoExternal    bool   // skips checking links outside allowed prefixes
+    Render        bool   // renders pages with Chrome before extracting links
+    ChromeProfile string // Chrome user data directory (persistent login)
+    Headed        bool   // show the Chrome window (for manual login)
+    Login         bool   // open Chrome for manual login, then exit
 }
 ```
 
@@ -92,7 +100,7 @@ type Link struct {
     SourcePage string   // page where this link was found
     URL        string   // resolved absolute URL
     Type       LinkType // category of the resource
-    LinkName   string   // visible link text (hyperlinks only)
+    LinkName   string   // visible text, or alt/title attribute
     Selector   string   // CSS-like path identifying the element
 }
 ```
@@ -103,13 +111,13 @@ A link that failed validation, written to the CSV report.
 
 ```go
 type BrokenLink struct {
-    LinkType   LinkType   // category of resource
-    StatusCode ErrorCode  // HTTP status or internal error code
-    SourcePage string     // page the broken link was found on
-    LinkName   string     // visible link text
-    Selector   string     // CSS-like element path
-    BrokenURL  string     // URL that was broken
-    ErrorMsg   string     // error description
+    linkType   LinkType  // category of resource
+    statusCode ErrorCode // HTTP status or internal error code
+    sourcePage string    // page the broken link was found on
+    linkName   string    // visible text, or alt/title attribute
+    selector   string    // CSS-like element path
+    brokenURL  string    // URL that was broken
+    errorMsg   string    // error description
 }
 ```
 
@@ -128,9 +136,9 @@ type BrokenLink struct {
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `NewCrawler` | `func NewCrawler(cfg *Config, resultW *resultWriter) *Crawler` | Initialises a `Crawler` with the given config and result writer. |
-| `(*Crawler).Run` | `func (c *Crawler) Run()` | Starts workers, seeds the base URL, blocks until the crawl completes. |
-| `(*Crawler).Close` | `func (c *Crawler) Close()` | Releases crawler resources (stops rate limiter, waits for flush). |
+| `NewCrawler` | `func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawler` | Initialises a `Crawler` with the given context, config, and result writer. |
+| `(*Crawler).Run` | `func (c *Crawler) Run() error` | Starts workers, seeds the base URL, blocks until the crawl completes; returns the context error if aborted. |
+| `(*Crawler).Close` | `func (c *Crawler) Close()` | Releases crawler resources (stops rate limiter, closes the browser and result writer). |
 
 ### HTML Page
 
@@ -138,6 +146,14 @@ type BrokenLink struct {
 |----------|-----------|-------------|
 | `NewHTMLPage` | `func NewHTMLPage(c *Crawler, body io.Reader, sourceURL string) *HTMLPage` | Wraps a page body and its source URL for link extraction. |
 | `(*HTMLPage).ExtractLinks` | `func (p *HTMLPage) ExtractLinks()` | Tokenises HTML and enqueues all discovered URLs. |
+
+### Browser Renderer (internal)
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `newBrowserRenderer` | `func newBrowserRenderer(parent context.Context, profile string, headed bool) (*browserRenderer, error)` | Starts Chrome with an optional persistent profile. |
+| `(*browserRenderer).Fetch` | `func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, error)` | Navigates Chrome and returns the status, content type, and rendered HTML. |
+| `(*browserRenderer).Close` | `func (r *browserRenderer) Close()` | Releases the browser process and its resources. |
 
 ### Statistics
 
@@ -179,6 +195,13 @@ type BrokenLink struct {
 | `backoffMax` | `2s` | Maximum retry delay |
 | `maxRedirects` | `10` | Maximum HTTP redirects per request |
 | `maxBodySize` | `10 MB` | Maximum HTML body bytes parsed for links |
+| `maxDrainSize` | `64 KB` | Maximum unread body bytes drained for connection reuse |
+| `minWorkers` | `2` | Minimum crawl worker goroutines |
+| `maxWorkers` | `16` | Maximum crawl worker goroutines |
+| `inFlightPerWorker` | `4` | Concurrent link-processing slots per worker |
+| `minReqsPerSecond` | `2` | Minimum requests-per-second rate |
+| `maxReqsPerSecond` | `20` | Maximum requests-per-second rate |
+| `defaultMaxLinks` | `100000` | Default bound on unique crawled links |
 | `linkQueueSize` | `10000` | Buffered channel capacity for discovered links |
 | `resultsQueueSize` | `100` | Buffered channel capacity for broken links |
 | `flushInterval` | `500ms` | CSV buffer flush interval |
@@ -193,14 +216,15 @@ type BrokenLink struct {
 main()
  ├─ NewConfig()            parse CLI flags
  ├─ newResultWriter()      open CSV output file
- ├─ NewCrawler()           build crawler
- ├─ Crawler.Run()
+ ├─ NewCrawler(ctx, ...)   build crawler
+ ├─ Crawler.Run() error
  │   ├─ spawn consumer     reads from resultCh, writes BrokenLinks
  │   ├─ spawn N workers    read from linkCh
  │   │   └─ processAndDone()
  │   │       ├─ Wait() on RateLimiter
  │   │       └─ process()
- │   │           ├─ fetch URL via HTTP client
+ │   │           ├─ if Render: processRendered() via Chrome
+ │   │           ├─ otherwise fetch URL via HTTP client
  │   │           ├─ record MIME type in Stats
  │   │           ├─ if hyperlink + text/html:
  │   │           │   ├─ NewHTMLPage()
@@ -225,6 +249,7 @@ main()
 ### Allowed / Excluded Prefixes
 
 - `-allowed` and `-excluded` accept comma-separated URL prefixes.
+- When `-allowed` is omitted it defaults to `-base`; when supplied it replaces that default, so the root host must be listed explicitly to keep crawling it.
 - Root-relative prefixes (e.g. `/docs`) are resolved against `-base`.
 - A link's URL is checked against allowed prefixes using **exact host matching** (case-insensitive) and **path-element-boundary matching** to prevent look-alike host bypasses (e.g. `example.com.evil.com` is rejected).
 - `-no-external` causes any URL whose host does not match an allowed prefix to be silently skipped.
@@ -246,7 +271,7 @@ The HTTP client validates each redirect against the same allowed/excluded prefix
 
 On transient failures (timeouts, connection resets, temporary network errors):
 
-1. Up to 3 attempts.
+1. Up to 3 retries after the initial attempt (4 attempts total).
 2. Full-jitter exponential backoff: `delay = random(0, min(backoffBase * 2^attempt, backoffMax))`.
 3. Permanent errors (DNS failure, TLS handshake failure) are not retried.
 
@@ -267,7 +292,7 @@ On transient failures (timeouts, connection resets, temporary network errors):
 
 ### CSV Report
 
-- **Path:** derived from the base URL hostname, or overridden via `-output`.
+- **Path:** derived from the base URL host and path, or overridden via `-output`.
 - **Encoding:** UTF-8 with BOM.
 - **Delimiter:** semicolon (`;`).
 - **Flush:** every 500ms.
@@ -276,7 +301,7 @@ On transient failures (timeouts, connection resets, temporary network errors):
 |--------|---------|
 | Link Type | `hyperlink`, `image`, `css`, `script`, or `video` |
 | Source Page | URL of the page where the broken link was found |
-| Link Name | Visible text of the link (hyperlinks only) |
+| Link Name | Visible text (hyperlinks), or the `alt`/`title` attribute (assets) |
 | Selector | CSS-like path identifying the element in the page |
 | Broken Link | The URL that failed |
 | Status Code | HTTP status code or internal error code (1001–1003) |
@@ -296,7 +321,7 @@ On transient failures (timeouts, connection resets, temporary network errors):
 
 | Mechanism | Location | Description |
 |-----------|----------|-------------|
-| CSV formula injection prevention | `result.go` | Cells starting with `=`, `+`, `-`, `@` are prefixed with a single quote. |
+| CSV formula injection prevention | `result.go` | Cells whose first non-space character is `=`, `+`, `-`, or `@` are prefixed with a single quote. |
 | Log sanitisation | `crawler.go` | Control characters (CR, LF, bytes < 0x20) are replaced with `_`. |
 | Scope protection | `http.go` | Exact host matching prevents look-alike domain bypasses. |
 | Scheme filtering | `crawler.go` | Only `http` and `https` URLs are followed; `mailto:`, `javascript:`, `tel:`, etc. are discarded. |

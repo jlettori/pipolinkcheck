@@ -190,6 +190,20 @@ func TestWriteBrokenLinkWithError(t *testing.T) {
 	}
 }
 
+func TestResultWriterCloseIsIdempotent(t *testing.T) {
+	path := t.TempDir() + "/test_output.csv"
+	rw, err := newResultWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatalf("first Close() = %v; want nil", err)
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatalf("second Close() = %v; want nil", err)
+	}
+}
+
 func TestResultWriterClose(t *testing.T) {
 	path := t.TempDir() + "/test_output.csv"
 	rw, err := newResultWriter(path)

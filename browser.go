@@ -32,8 +32,11 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool) (*b
 	}
 
 	// Reusing a real user profile requires the browser not to be running, so
-	// terminate any existing Chrome/Chromium processes before launching.
-	killExistingChrome()
+	// terminate any existing Chrome/Chromium processes before launching. A
+	// throwaway profile (empty dir) needs no such interference.
+	if profile != "" {
+		killExistingChrome()
+	}
 
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	if profile != "" {
@@ -78,17 +81,16 @@ type fetchResult struct {
 }
 
 // Fetch navigates Chrome to targetURL and returns the final HTTP status,
-// content type, and (for HTML pages) the rendered document. When wantHTML is
+// content type, and (for HTML pages) the rendered document. The status is never
+// zero: it falls back to 200 when Chrome does not report one. When wantHTML is
 // false the body is left empty to save work for asset checks.
-func (r *browserRenderer) Fetch(parent context.Context, targetURL string, wantHTML bool) (fetchResult, error) {
+func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, error) {
 	if r == nil {
 		return fetchResult{}, fmt.Errorf("chrome renderer not available")
 	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
-
-	_ = parent
 
 	resp, err := chromedp.Run(r.ctx, chromedp.NavigateResponse(targetURL))
 	if err != nil {

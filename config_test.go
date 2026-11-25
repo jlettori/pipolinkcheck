@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"flag"
 	"os"
 	"runtime"
 	"strings"
@@ -332,5 +333,54 @@ func TestNewConfigWithOptionsMaxLinksZeroDefaults(t *testing.T) {
 	}
 	if cfg.MaxLinks != defaultMaxLinks {
 		t.Errorf("MaxLinks = %d; want default %d", cfg.MaxLinks, defaultMaxLinks)
+	}
+}
+
+func TestNewConfigHelp(t *testing.T) {
+	saveArgs := os.Args
+	defer func() { os.Args = saveArgs }()
+
+	os.Args = []string{"pipolinkcheck", "-h"}
+	if _, err := NewConfig(); !errors.Is(err, flag.ErrHelp) {
+		t.Errorf("NewConfig(-h) error = %v; want %v", err, flag.ErrHelp)
+	}
+}
+
+func TestNewConfigWithOptionsURLListTrimsSpaces(t *testing.T) {
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:      "https://example.com/",
+		AllowedURLs:  " https://example.com , https://cdn.example.com , ",
+		ExcludedURLs: " https://example.com/private , ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wantAllowed := []string{"https://example.com", "https://cdn.example.com"}
+	if len(cfg.allowedURL) != len(wantAllowed) {
+		t.Fatalf("allowedURL length = %d; want %d", len(cfg.allowedURL), len(wantAllowed))
+	}
+	for i := range wantAllowed {
+		if got := cfg.allowedURL[i].String(); got != wantAllowed[i] {
+			t.Errorf("allowedURL[%d] = %q; want %q", i, got, wantAllowed[i])
+		}
+	}
+
+	wantExcluded := []string{"https://example.com/private"}
+	if len(cfg.excludedURL) != len(wantExcluded) {
+		t.Fatalf("excludedURL length = %d; want %d", len(cfg.excludedURL), len(wantExcluded))
+	}
+	for i := range wantExcluded {
+		if got := cfg.excludedURL[i].String(); got != wantExcluded[i] {
+			t.Errorf("excludedURL[%d] = %q; want %q", i, got, wantExcluded[i])
+		}
+	}
+}
+
+func TestNewConfigWithOptionsRejectsNonHTTPBaseURL(t *testing.T) {
+	for _, base := range []string{"example.com", "ftp://example.com", "https://"} {
+		if _, err := NewConfigWithOptions(&Config{BaseURL: base}); !errors.Is(err, errInvalidBaseURL) {
+			t.Errorf("NewConfigWithOptions(BaseURL=%q) error = %v; want %v", base, err, errInvalidBaseURL)
+		}
 	}
 }

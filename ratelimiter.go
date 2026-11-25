@@ -39,6 +39,8 @@ func clampReqsPerSecond(n int) int {
 	return max(minReqsPerSecond, min(maxReqsPerSecond, n))
 }
 
+// autoIncrease restores the rate by 1 req/s every second until it reaches the
+// configured ceiling.
 func (rl *RateLimiter) autoIncrease() {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -64,7 +66,8 @@ func (rl *RateLimiter) Increase() {
 	rl.rate = min(rl.initialRate, rl.rate+1)
 }
 
-// Decrease subtracts 1 from the maximum requests per second (minimum 1).
+// Decrease subtracts 1 from the maximum requests per second, down to
+// minReqsPerSecond.
 func (rl *RateLimiter) Decrease() {
 	rl.mu.Lock()
 	defer rl.mu.Unlock()

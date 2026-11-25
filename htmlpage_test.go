@@ -277,7 +277,7 @@ done:
 	}
 }
 
-func TestExtractLinksSelectorBoundsLengthAndClasses(t *testing.T) {
+func TestExtractLinksSelectorBoundsClasses(t *testing.T) {
 	htmlContent := `<html><body><div id="wrap">
 		<div class="one two three four five six seven eight"><ul class="u v w x"><li class="a b c d"><a href="/x">deep</a></li></ul></div>
 	</div></body></html>`
@@ -309,8 +309,8 @@ func TestExtractLinksSelectorBoundsLengthAndClasses(t *testing.T) {
 	}
 done:
 
-	// Class lists are trimmed to maxSelectorClasses, but the path stays under
-	// maxSelectorAncestors here so no depth cap is applied yet.
+	// Class lists are trimmed to maxSelectorClasses; the element depth is not
+	// capped, so every ancestor after <body> is kept.
 	want := "div#wrap > div.one.two.three > ul.u.v.w > li.a.b.c > a"
 	if got != want {
 		t.Errorf("Selector = %q; want %q", got, want)

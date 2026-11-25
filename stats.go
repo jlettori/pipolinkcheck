@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -21,7 +22,6 @@ type Stats struct {
 	mu              sync.Mutex          // guards all the counters below against concurrent access.
 	resourcesByMime map[string]int64    // visited resources per MIME type.
 	linksByType     map[LinkType]int64  // enqueued links per link type.
-	linksEnqueued   int64               // total number of links enqueued.
 	errorsByType    map[LinkType]int64  // broken links per link type.
 	errorsByStatus  map[ErrorCode]int64 // broken links per HTTP status code.
 	totalErrors     int64               // total number of broken links found.
@@ -51,7 +51,6 @@ func (st *Stats) RecordMime(mime string) {
 func (st *Stats) RecordLink(linkType LinkType) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.linksEnqueued++
 	st.linksByType[linkType]++
 }
 
@@ -67,10 +66,10 @@ func (st *Stats) RecordError(linkType LinkType, statusCode ErrorCode) {
 // Print writes a summary of the crawl to the given writer.
 func (st *Stats) Print(w io.Writer) {
 	st.mu.Lock()
-	resources := st.resourcesByMime
-	links := st.linksByType
-	errorsByType := st.errorsByType
-	errorsByStatus := st.errorsByStatus
+	resources := maps.Clone(st.resourcesByMime)
+	links := maps.Clone(st.linksByType)
+	errorsByType := maps.Clone(st.errorsByType)
+	errorsByStatus := maps.Clone(st.errorsByStatus)
 	totalErrors := st.totalErrors
 	st.mu.Unlock()
 
@@ -100,9 +99,9 @@ func printLinksByType(w io.Writer, links map[LinkType]int64) {
 }
 
 // printLinkTypeCounts prints each non-zero count in counts as a row aligned to
-// the widest label, followed by the totalLabel row. It returns the total count
-// and the column width used.
-func printLinkTypeCounts(w io.Writer, counts map[LinkType]int64, totalLabel string) (int64, int) {
+// the widest label, followed by the totalLabel row. It returns the column width
+// used.
+func printLinkTypeCounts(w io.Writer, counts map[LinkType]int64, totalLabel string) int {
 	width := 0
 	for _, lt := range linkTypes {
 		if counts[lt] != 0 {
@@ -120,7 +119,7 @@ func printLinkTypeCounts(w io.Writer, counts map[LinkType]int64, totalLabel stri
 	}
 	fmt.Fprintf(w, "  %-*s %8d\n", width, totalLabel, total)
 
-	return total, width
+	return width
 }
 
 // printErrors prints the breakdown of broken links by type and by status code.
@@ -131,7 +130,7 @@ func printErrors(w io.Writer, errorsByType map[LinkType]int64, errorsByStatus ma
 	}
 
 	fmt.Fprintln(w, "\nErrors by link type")
-	_, width := printLinkTypeCounts(w, errorsByType, "Total errors:")
+	width := printLinkTypeCounts(w, errorsByType, "Total errors:")
 
 	fmt.Fprintln(w, "\nErrors by status code")
 	printErrorsByStatus(w, errorsByStatus)

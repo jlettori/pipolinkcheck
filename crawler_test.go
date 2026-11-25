@@ -971,6 +971,7 @@ func TestMimeType(t *testing.T) {
 		{"text/html", "text/html"},
 		{"text/html; charset=utf-8", "text/html"},
 		{"  application/json ; charset=utf-8 ", "application/json"},
+		{"Text/HTML; Charset=UTF-8", "text/html"},
 		{"", ""},
 	}
 	for _, tt := range tests {
@@ -1091,6 +1092,27 @@ func TestEnqueueLinkDeduplicates(t *testing.T) {
 	case <-c.linkCh:
 		t.Error("expected only one link on the channel")
 	default:
+	}
+}
+
+func TestEnqueueLinkWithoutContext(t *testing.T) {
+	// A Crawler built directly without a context (as tests do) must not panic
+	// while enqueueing; requestContext substitutes context.Background().
+	c := &Crawler{
+		cfg:    &Config{MaxLinks: 10},
+		stats:  NewStats(),
+		linkCh: make(chan Link, 1),
+	}
+
+	c.enqueueLink(Link{URL: "https://example.com/page", Type: LinkTypeHyperlink})
+
+	select {
+	case l := <-c.linkCh:
+		if l.URL != "https://example.com/page" {
+			t.Errorf("enqueued URL = %q; want %q", l.URL, "https://example.com/page")
+		}
+	default:
+		t.Error("expected the link to be enqueued")
 	}
 }
 

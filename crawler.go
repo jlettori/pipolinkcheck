@@ -39,15 +39,14 @@ type Link struct {
 	SourcePage string   // URL of the page where this link was found.
 	URL        string   // resolved absolute URL.
 	Type       LinkType // category of the resource.
-	LinkName   string   // visible link text (only for hyperlinks).
+	LinkName   string   // visible text, or alt/title attribute, of the link.
 	Selector   string   // CSS-like path identifying the element's location on the page.
 }
 
 // NewCrawler creates a fully initialised Crawler from a Config, writing broken
 // link results to the provided result writer. Cancelling ctx aborts the crawl:
-// no further links are discovered and in-flight requests are cancelled. The
-// caller owns resultW and is responsible for closing it (Crawler.Close closes
-// it alongside the crawler).
+// no further links are discovered and in-flight requests are cancelled.
+// Crawler.Close closes resultW; the caller must not close it separately.
 func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawler {
 	if ctx == nil {
 		ctx = context.Background()
@@ -217,7 +216,7 @@ func (c *Crawler) processAndDone(link Link) {
 func (c *Crawler) safeProcess(link Link) {
 	defer func() {
 		if r := recover(); r != nil {
-			log.Printf("panic while processing %s: %v\n%s", link.URL, r, debug.Stack())
+			log.Printf("panic while processing %s: %v\n%s", sanitizeLog(link.URL), r, debug.Stack())
 			c.reportError(link, errCodeProcessingPanic, fmt.Sprintf("panic: %v", r))
 		}
 	}()
@@ -241,9 +240,9 @@ func (c *Crawler) process(link Link) {
 	if c.cfg.Verbose {
 		log.Printf("Crawling: %s", sanitizeLog(link.URL))
 	}
-	method := "GET"
+	method := http.MethodGet
 	if link.Type != LinkTypeHyperlink {
-		method = "HEAD"
+		method = http.MethodHead
 	}
 
 	// With -no-external, out-of-scope links are never requested, so pages on a
@@ -262,7 +261,7 @@ func (c *Crawler) process(link Link) {
 	// resource itself is fine, so verify asset links with GET before declaring them broken.
 	if link.Type != LinkTypeHyperlink && (resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
 		drainAndClose(resp)
-		resp = c.do(link, "GET")
+		resp = c.do(link, http.MethodGet)
 		if resp == nil {
 			return
 		}
@@ -273,10 +272,7 @@ func (c *Crawler) process(link Link) {
 	// and redirect responses no longer force a fresh TCP/TLS handshake per link.
 	defer drainAndClose(resp)
 
-	contentType := resp.Header.Get("Content-Type")
-
-	switch resp.StatusCode {
-	case http.StatusTooManyRequests:
+	if resp.StatusCode == http.StatusTooManyRequests {
 		// Throttled by the origin: back the rate off and stop here. The body of
 		// a 429 is a rate-limit or bot-challenge page rather than site content,
 		// so it must never be counted as a visited resource nor tokenised for
@@ -284,13 +280,11 @@ func (c *Crawler) process(link Link) {
 		c.rateLimiter.Decrease()
 
 		return
+	}
+	if resp.StatusCode >= 400 {
+		c.reportError(link, ErrorCode(resp.StatusCode), statusMessage(ErrorCode(resp.StatusCode)))
 
-	default:
-		if resp.StatusCode >= 400 {
-			c.reportError(link, ErrorCode(resp.StatusCode), statusMessage(ErrorCode(resp.StatusCode)))
-
-			return
-		}
+		return
 	}
 
 	// A 3xx reaching here is one we deliberately did not follow: the target
@@ -302,7 +296,7 @@ func (c *Crawler) process(link Link) {
 		return
 	}
 
-	mimeType := c.mimeType(contentType)
+	mimeType := c.mimeType(resp.Header.Get("Content-Type"))
 	c.stats.RecordMime(mimeType)
 
 	if link.Type != LinkTypeHyperlink {
@@ -313,7 +307,7 @@ func (c *Crawler) process(link Link) {
 		return
 	}
 
-	if strings.Contains(contentType, "text/html") {
+	if mimeType == "text/html" {
 		body := io.LimitReader(resp.Body, maxBodySize)
 		page := NewHTMLPage(c, body, link.URL)
 		page.ExtractLinks()
@@ -349,15 +343,12 @@ func statusMessage(code ErrorCode) string {
 	return fmt.Sprintf("HTTP status %d", code)
 }
 
-// mimeType returns the MIME type of a Content-Type header, dropping any
-// parameters (e.g. "text/html; charset=utf-8" -> "text/html").
+// mimeType returns the lower-cased MIME type of a Content-Type header,
+// dropping any parameters (e.g. "text/html; charset=utf-8" -> "text/html").
 func (c *Crawler) mimeType(contentType string) string {
-	before, _, ok := strings.Cut(contentType, ";")
-	if ok {
-		return strings.TrimSpace(before)
-	}
+	before, _, _ := strings.Cut(contentType, ";")
 
-	return strings.TrimSpace(contentType)
+	return strings.ToLower(strings.TrimSpace(before))
 }
 
 // enqueueLink sends a link to the channel unless it has already been visited.
@@ -375,7 +366,7 @@ func (c *Crawler) enqueueLink(l Link) {
 
 		select {
 		case c.linkCh <- l:
-		case <-c.ctx.Done():
+		case <-c.requestContext().Done():
 			// Cancelled while blocked on a full queue: undo the WaitGroup
 			// increment, otherwise Run's wg.Wait never completes. The link
 			// stays marked visited, so it is not re-queued on a resumed crawl.
@@ -456,26 +447,23 @@ func (c *Crawler) processRendered(link Link) {
 	}
 
 	wantHTML := link.Type == LinkTypeHyperlink
-	res, err := c.browser.Fetch(c.requestContext(), link.URL, wantHTML)
+	res, err := c.browser.Fetch(link.URL, wantHTML)
 	if err != nil {
+		if c.cancelled() {
+			return
+		}
 		c.reportError(link, errCodeRequestFailed, err.Error())
 		return
 	}
 
 	statusCode := res.statusCode
-	if statusCode == 0 {
-		statusCode = http.StatusOK
-	}
-
-	switch statusCode {
-	case http.StatusTooManyRequests:
+	if statusCode == http.StatusTooManyRequests {
 		c.rateLimiter.Decrease()
 		return
-	default:
-		if statusCode >= 400 {
-			c.reportError(link, ErrorCode(statusCode), statusMessage(ErrorCode(statusCode)))
-			return
-		}
+	}
+	if statusCode >= 400 {
+		c.reportError(link, ErrorCode(statusCode), statusMessage(ErrorCode(statusCode)))
+		return
 	}
 
 	if statusCode >= 300 && statusCode < 400 {
@@ -493,7 +481,7 @@ func (c *Crawler) processRendered(link Link) {
 		return
 	}
 
-	if strings.Contains(res.contentType, "text/html") || strings.Contains(res.body, "<html") {
+	if mimeType == "text/html" || strings.Contains(res.body, "<html") {
 		page := NewHTMLPage(c, strings.NewReader(res.body), link.URL)
 		page.ExtractLinks()
 	} else if link.SourcePage == "" {

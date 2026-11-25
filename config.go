@@ -4,8 +4,10 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -38,9 +40,7 @@ const (
 	csvSeparator      = ';'                                              // csvSeparator separates fields in the output CSV file.
 )
 
-var (
-	errInvalidBaseURL = fmt.Errorf("invalid base URL")
-)
+var errInvalidBaseURL = errors.New("invalid base URL")
 
 var tagMap = map[string]struct {
 	linkType LinkType // linkType is the kind of resource the element points to.
@@ -95,9 +95,15 @@ func NewConfig() (*Config, error) {
 // newFlagSet registers the command-line flags on a local FlagSet, leaving the
 // process-global flag.CommandLine untouched so tests can parse independently.
 func newFlagSet(cfg *Config) *flag.FlagSet {
-	fs := flag.NewFlagSet("pipolinkcheck", flag.ContinueOnError)
+	fs := flag.NewFlagSet(appPrefix, flag.ContinueOnError)
+	// NewConfig surfaces parse errors to main, which prints them together with
+	// the usage text; suppressing the FlagSet's own output avoids duplicating it.
+	fs.SetOutput(io.Discard)
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: %s [options]\n\nOptions:\n", os.Args[0])
+		out := fs.Output()
+		fmt.Fprintf(out, "Usage: %s [options]\n\n", os.Args[0])
+		fmt.Fprintf(out, "Version: %s\n\n", Version)
+		fmt.Fprintln(out, "Options:")
 		fs.PrintDefaults()
 	}
 
@@ -121,7 +127,9 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 
 // printUsage prints flag help to standard error.
 func printUsage() {
-	newFlagSet(&Config{}).Usage()
+	fs := newFlagSet(&Config{})
+	fs.SetOutput(os.Stderr)
+	fs.Usage()
 }
 
 // NewConfigWithOptions creates and returns a new Config initialized with the provided values.
@@ -129,6 +137,12 @@ func NewConfigWithOptions(cfg *Config) (*Config, error) {
 	baseURL, err := url.Parse(cfg.BaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errInvalidBaseURL, err)
+	}
+	if baseURL.Scheme != "http" && baseURL.Scheme != "https" {
+		return nil, fmt.Errorf("%w: scheme must be http or https", errInvalidBaseURL)
+	}
+	if baseURL.Host == "" {
+		return nil, fmt.Errorf("%w: missing host", errInvalidBaseURL)
 	}
 
 	allowedURL, err := parseURLList(cfg.AllowedURLs, cfg.BaseURL, baseURL)
@@ -176,19 +190,22 @@ func defaultChromeProfileDir() string {
 	candidates := []string{}
 	switch runtime.GOOS {
 	case "linux":
-		candidates = append(candidates,
+		candidates = append(
+			candidates,
 			filepath.Join(home, ".config", "google-chrome"),
 			filepath.Join(home, ".config", "chromium"),
 			filepath.Join(home, ".config", "google-chrome-stable"),
 		)
 	case "darwin":
-		candidates = append(candidates,
+		candidates = append(
+			candidates,
 			filepath.Join(home, "Library", "Application Support", "Google", "Chrome"),
 			filepath.Join(home, "Library", "Application Support", "Chromium"),
 		)
 	case "windows":
 		if local := os.Getenv("LOCALAPPDATA"); local != "" {
-			candidates = append(candidates,
+			candidates = append(
+				candidates,
 				filepath.Join(local, "Google", "Chrome", "User Data"),
 				filepath.Join(local, "Chromium", "User Data"),
 			)
@@ -212,7 +229,8 @@ func defaultChromeProfileDir() string {
 // crawl never reparses them, and normalises hosts to lowercase so look-alike
 // casing can never leak into the stored scopes. Entries that are relative to
 // the base (e.g. "/test") are resolved against baseURL so they become absolute
-// prefixes.
+// prefixes. Surrounding whitespace and empty entries (e.g. from a trailing
+// comma) are ignored.
 func parseURLList(rawList, def string, baseURL *url.URL) ([]url.URL, error) {
 	rawList = strings.TrimSpace(rawList)
 	if rawList == "" {
@@ -224,6 +242,11 @@ func parseURLList(rawList, def string, baseURL *url.URL) ([]url.URL, error) {
 
 	list := make([]url.URL, 0, 4)
 	for item := range strings.SplitSeq(rawList, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+
 		u, err := url.Parse(item)
 		if err != nil {
 			return nil, err
@@ -271,7 +294,7 @@ func sanitizeFilename(s string) string {
 	safe.Grow(len(s))
 
 	for _, r := range s {
-		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '.' && r != '_' {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '.' && r != '_' && r != '-' {
 			r = '-'
 		}
 		safe.WriteRune(r)

@@ -17,4 +17,4 @@ build:
 	go build .
 
 clean:
-	rm -f linkcheck coverage.html coverage.out
+	rm -f pipolinkcheck pipolinkcheck.exe coverage.html coverage.out

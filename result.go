@@ -13,21 +13,23 @@ import (
 // BrokenLink holds the data written to the CSV output for each broken resource.
 type BrokenLink struct {
 	linkType   LinkType  // category of the resource pointed to by the broken link.
-	statusCode ErrorCode // HTTP response code for the broken link, or 0 if no response was received.
+	statusCode ErrorCode // HTTP status code, or an internal error code (1001-1003) when no response was received.
 	sourcePage string    // page the broken link was found on.
-	linkName   string    // visible link text (only for hyperlinks).
+	linkName   string    // visible text, or alt/title attribute, of the link.
 	selector   string    // CSS-like path identifying the element's location on the page.
 	brokenURL  string    // URL that was found to be broken.
-	errorMsg   string    // error description when statusCode is 0.
+	errorMsg   string    // human-readable description of the failure.
 }
 
 // resultWriter manages the output CSV file and writes broken link records.
 type resultWriter struct {
-	file   *os.File      // underlying output CSV file.
-	writer *csv.Writer   // writes CSV rows to file.
-	mu     sync.Mutex    // guards writer and err against concurrent access.
-	done   chan struct{} // closes to stop the periodic flush goroutine.
-	err    error         // first write/flush/close error encountered.
+	file      *os.File       // underlying output CSV file.
+	writer    *csv.Writer    // writes CSV rows to file.
+	mu        sync.Mutex     // guards writer and err against concurrent access.
+	done      chan struct{}  // closes to stop the periodic flush goroutine.
+	flushWg   sync.WaitGroup // waits for the periodic flush goroutine to exit.
+	closeOnce sync.Once      // makes Close idempotent.
+	err       error          // first write/flush/close error encountered.
 }
 
 // newResultWriter opens the CSV file, writes the header, and returns a resultWriter.
@@ -60,6 +62,7 @@ func newResultWriter(filename string) (*resultWriter, error) {
 	}
 
 	rw := &resultWriter{file: file, writer: w, done: make(chan struct{})}
+	rw.flushWg.Add(1)
 	go rw.periodicFlush()
 
 	return rw, nil
@@ -91,13 +94,17 @@ func (rw *resultWriter) writeBrokenLink(bl BrokenLink) {
 	}
 }
 
+// csvCellReplacer strips line breaks and turns tabs into spaces so every CSV
+// field stays on a single line.
+var csvCellReplacer = strings.NewReplacer("\r\n", "", "\r", "", "\n", "", "\t", " ")
+
 // sanitizeCSVCell neutralises spreadsheet formula injection by prefixing cells
 // whose first non-space character is a formula character (= + - @), so payloads
 // disguised with leading whitespace (e.g. "\t=1+1") cannot bypass the guard.
 // CR/LF is removed so every field stays on a single line, and tabs are replaced
 // with spaces.
 func sanitizeCSVCell(s string) string {
-	s = strings.NewReplacer("\r\n", "", "\r", "", "\n", "", "\t", " ").Replace(s)
+	s = csvCellReplacer.Replace(s)
 	if s == "" {
 		return ""
 	}
@@ -117,6 +124,8 @@ func sanitizeCSVCell(s string) string {
 
 // periodicFlush flushes buffered CSV rows to disk at the configured interval.
 func (rw *resultWriter) periodicFlush() {
+	defer rw.flushWg.Done()
+
 	ticker := time.NewTicker(flushInterval)
 	defer ticker.Stop()
 
@@ -138,7 +147,7 @@ func (rw *resultWriter) flush() {
 		return
 	}
 	rw.writer.Flush()
-	if err := rw.writer.Error(); err != nil && rw.err == nil {
+	if err := rw.writer.Error(); err != nil {
 		rw.err = err
 	}
 }
@@ -150,18 +159,23 @@ func (rw *resultWriter) Err() error {
 	return rw.err
 }
 
-// Close stops the flush goroutine, flushes remaining data, and closes the underlying file.
-// It returns the first storage error encountered, if any.
+// Close stops the flush goroutine, flushes remaining data, and closes the
+// underlying file. It is safe to call more than once and returns the first
+// storage error encountered, if any.
 func (rw *resultWriter) Close() error {
-	close(rw.done)
-	rw.flush()
+	rw.closeOnce.Do(func() {
+		close(rw.done)
+		rw.flushWg.Wait()
+		rw.flush()
+
+		rw.mu.Lock()
+		defer rw.mu.Unlock()
+		if err := rw.file.Close(); err != nil && rw.err == nil {
+			rw.err = err
+		}
+	})
 
 	rw.mu.Lock()
-	if err := rw.file.Close(); err != nil && rw.err == nil {
-		rw.err = err
-	}
-	err := rw.err
-	rw.mu.Unlock()
-
-	return err
+	defer rw.mu.Unlock()
+	return rw.err
 }
