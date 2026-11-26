@@ -1,0 +1,107 @@
+package main
+
+import (
+	"testing"
+	"time"
+
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/network"
+)
+
+func TestPersistentCookieParams(t *testing.T) {
+	expires := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
+	exp := cdp.TimeSinceEpoch(expires.Unix())
+	partitionKey := &network.CookiePartitionKey{
+		TopLevelSite:         "https://example.com",
+		HasCrossSiteAncestor: false,
+	}
+
+	cookies := []*network.Cookie{
+		nil,
+		{
+			Name:         "auth",
+			Value:        "secret",
+			Domain:       ".example.com",
+			Path:         "/app",
+			Secure:       true,
+			HTTPOnly:     true,
+			Session:      true,
+			SameSite:     network.CookieSameSiteLax,
+			Priority:     network.CookiePriorityHigh,
+			SourceScheme: network.CookieSourceSchemeSecure,
+			SourcePort:   443,
+		},
+		{
+			Name:    "keep",
+			Value:   "already-persistent",
+			Session: false,
+		},
+		{
+			Name:               "opaque",
+			Value:              "cannot-reset",
+			Session:            true,
+			PartitionKeyOpaque: true,
+		},
+		{
+			Name:         "partitioned",
+			Value:        "partitioned-value",
+			Domain:       "example.com",
+			Path:         "/",
+			Session:      true,
+			PartitionKey: partitionKey,
+		},
+	}
+
+	got := persistentCookieParams(cookies, expires)
+	if len(got) != 2 {
+		t.Fatalf("persistentCookieParams() returned %d params; want 2", len(got))
+	}
+
+	auth := got[0]
+	if auth.Name != "auth" || auth.Value != "secret" {
+		t.Errorf("first param = %s=%s; want auth=secret", auth.Name, auth.Value)
+	}
+	if auth.Domain != ".example.com" || auth.Path != "/app" {
+		t.Errorf("first param domain/path = %s%s; want .example.com/app", auth.Domain, auth.Path)
+	}
+	if !auth.Secure || !auth.HTTPOnly {
+		t.Errorf("first param secure/httpOnly = %v/%v; want true/true", auth.Secure, auth.HTTPOnly)
+	}
+	if auth.SameSite != network.CookieSameSiteLax {
+		t.Errorf("first param sameSite = %v; want %v", auth.SameSite, network.CookieSameSiteLax)
+	}
+	if auth.Priority != network.CookiePriorityHigh {
+		t.Errorf("first param priority = %v; want %v", auth.Priority, network.CookiePriorityHigh)
+	}
+	if auth.SourceScheme != network.CookieSourceSchemeSecure || auth.SourcePort != 443 {
+		t.Errorf("first param source = %v:%d; want secure:443", auth.SourceScheme, auth.SourcePort)
+	}
+	if auth.Expires != exp {
+		t.Errorf("first param expires = %v; want %v", auth.Expires, exp)
+	}
+	if auth.PartitionKey != nil {
+		t.Errorf("first param partitionKey = %v; want nil", auth.PartitionKey)
+	}
+
+	partitioned := got[1]
+	if partitioned.Name != "partitioned" {
+		t.Errorf("second param name = %q; want partitioned", partitioned.Name)
+	}
+	if partitioned.PartitionKey != partitionKey {
+		t.Errorf("second param partitionKey = %v; want %v", partitioned.PartitionKey, partitionKey)
+	}
+	if partitioned.Expires != exp {
+		t.Errorf("second param expires = %v; want %v", partitioned.Expires, exp)
+	}
+}
+
+func TestPersistentCookieParamsEmpty(t *testing.T) {
+	if got := persistentCookieParams(nil, time.Now()); len(got) != 0 {
+		t.Errorf("persistentCookieParams(nil) = %v; want empty", got)
+	}
+
+	persistentOnly := []*network.Cookie{{Name: "keep", Session: false}}
+	if got := persistentCookieParams(persistentOnly, time.Now()); len(got) != 0 {
+		t.Errorf("persistentCookieParams(persistent only) = %v; want empty", got)
+	}
+}

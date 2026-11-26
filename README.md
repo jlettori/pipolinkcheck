@@ -323,8 +323,18 @@ crawl with rendering enabled:
 pipolinkcheck -base https://intranet.example -render
 ```
 
-Add `-headed` to watch the crawl in a visible Chrome window. Rendering is slower
-than plain HTTP crawling because each page waits for JavaScript to settle.
+The login is reused on later runs: session cookies (the kind SAML/SSO providers
+usually issue) are rewritten with an expiry and Chrome is closed gracefully, so
+cookies, localStorage and IndexedDB are flushed to the profile. Note that
+`sessionStorage` is per-tab and in-memory, so it is not carried across separate
+runs.
+
+Add `-headed` to watch the crawl in a visible Chrome window. In headed mode the
+tool opens the base URL and waits for Enter before crawling, so you can complete
+a login before the crawl starts (otherwise the crawl can finish on the identity
+provider's page and close the browser before the session is captured). Rendering
+is slower than plain HTTP crawling because each page waits for JavaScript to
+settle.
 
 ### A full example combining options
 

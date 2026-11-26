@@ -153,7 +153,10 @@ type BrokenLink struct {
 |----------|-----------|-------------|
 | `newBrowserRenderer` | `func newBrowserRenderer(parent context.Context, profile string, headed bool) (*browserRenderer, error)` | Starts Chrome with an optional persistent profile. |
 | `(*browserRenderer).Fetch` | `func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, error)` | Navigates Chrome and returns the status, content type, and rendered HTML. |
-| `(*browserRenderer).Close` | `func (r *browserRenderer) Close()` | Releases the browser process and its resources. |
+| `(*browserRenderer).Close` | `func (r *browserRenderer) Close()` | Saves the login, then releases the browser process gracefully. |
+| `(*browserRenderer).saveSessionCookies` | `func (r *browserRenderer) saveSessionCookies(ctx context.Context)` | Re-sets session cookies with an expiry so the login survives the next run. |
+| `(*browserRenderer).maybeSaveSessionCookies` | `func (r *browserRenderer) maybeSaveSessionCookies()` | Saves session cookies at most once per `cookieSaveInterval`. |
+| `persistentCookieParams` | `func persistentCookieParams(cookies []*network.Cookie, expires time.Time) []*network.CookieParam` | Converts session cookies into cookie parameters that expire at `expires`. |
 
 ### Statistics
 
@@ -216,7 +219,8 @@ type BrokenLink struct {
 main()
  ├─ NewConfig()            parse CLI flags
  ├─ newResultWriter()      open CSV output file
- ├─ NewCrawler(ctx, ...)   build crawler
+ ├─ NewCrawler(ctx, ...)   build crawler (and Chrome renderer when -render)
+ ├─ if -render -headed: open base URL, wait for Enter (manual login)
  ├─ Crawler.Run() error
  │   ├─ spawn consumer     reads from resultCh, writes BrokenLinks
  │   ├─ spawn N workers    read from linkCh

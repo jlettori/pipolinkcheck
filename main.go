@@ -49,7 +49,7 @@ func main() {
 		if _, err := renderer.Fetch(cfg.BaseURL, true); err != nil {
 			fmt.Fprintf(os.Stderr, "failed to open base URL: %v\n", err)
 		}
-		fmt.Fprintln(os.Stderr, "Chrome opened. Complete login, then press Enter to close.")
+		fmt.Fprintln(os.Stderr, "Chrome opened. Complete login, then press Enter to save and close.")
 		bufio.NewReader(os.Stdin).ReadString('\n')
 		renderer.Close()
 		os.Exit(0)
@@ -62,6 +62,19 @@ func main() {
 	}
 
 	crawler := NewCrawler(ctx, cfg, resultW)
+
+	// A headed renderer is interactive: give the user time to complete a
+	// SAML/SSO login before the crawl starts. Without this pause the crawl
+	// races the login, finishes on the identity provider's page, and closes
+	// the browser before the session can be captured.
+	if cfg.Render && cfg.Headed && crawler.browser != nil {
+		if _, err := crawler.browser.Fetch(cfg.BaseURL, true); err != nil {
+			fmt.Fprintf(os.Stderr, "failed to open base URL: %v\n", err)
+		}
+		fmt.Fprintln(os.Stderr, "Log in if needed, then press Enter to start the crawl.")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+	}
+
 	runErr := crawler.Run()
 	// Close explicitly rather than via defer: os.Exit below skips deferred
 	// calls, and the flush of buffered results must happen either way.

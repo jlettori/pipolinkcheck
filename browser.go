@@ -3,13 +3,30 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"os/exec"
 	"runtime"
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/chromedp"
+)
+
+const (
+	// sessionCookieTTL is how long a session cookie is kept alive once it has
+	// been made persistent. SAML/SSO providers normally issue session cookies,
+	// which Chrome discards when the browser exits; giving them an expiry lets
+	// a manual login survive the next run.
+	sessionCookieTTL = 30 * 24 * time.Hour
+	// cookieSaveInterval throttles the periodic save performed while crawling,
+	// so a login is kept even when the crawl is interrupted before Close runs.
+	cookieSaveInterval = 15 * time.Second
+	// shutdownTimeout bounds the graceful browser shutdown before it is forced.
+	shutdownTimeout = 10 * time.Second
 )
 
 // browserRenderer drives a Chrome/Chromium instance for pages that need
@@ -17,11 +34,13 @@ import (
 // context is reused; Fetch serialises navigations with a mutex because a
 // chromedp context is not safe for concurrent Run calls.
 type browserRenderer struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-	alloc  context.CancelFunc
-	mu     sync.Mutex
-	wait   time.Duration
+	ctx      context.Context
+	cancel   context.CancelFunc
+	alloc    context.CancelFunc
+	profile  string    // user data dir, or empty for a throwaway profile.
+	lastSave time.Time // when session cookies were last persisted.
+	mu       sync.Mutex
+	wait     time.Duration
 }
 
 // newBrowserRenderer starts Chrome with an optional persistent user data dir.
@@ -57,20 +76,101 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool) (*b
 	}
 
 	return &browserRenderer{
-		ctx:    taskCtx,
-		cancel: taskCancel,
-		alloc:  allocCancel,
-		wait:   1500 * time.Millisecond,
+		ctx:     taskCtx,
+		cancel:  taskCancel,
+		alloc:   allocCancel,
+		profile: profile,
+		wait:    1500 * time.Millisecond,
 	}, nil
 }
 
-// Close releases the browser process and its resources.
+// Close saves the current login and shuts Chrome down gracefully. A graceful
+// shutdown flushes cookies, localStorage and IndexedDB to the profile and marks
+// it as cleanly closed, so the session is reusable on the next run.
 func (r *browserRenderer) Close() {
 	if r == nil {
 		return
 	}
+
+	r.mu.Lock()
+	r.saveSessionCookies(r.ctx)
+	r.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(r.ctx, shutdownTimeout)
+	defer cancel()
+	if err := chromedp.Cancel(ctx); err != nil {
+		log.Printf("chrome shutdown: %v", err)
+	}
 	r.cancel()
 	r.alloc()
+}
+
+// saveSessionCookies rewrites session cookies with a future expiry so they
+// survive the browser being closed. Other storage (localStorage, IndexedDB,
+// Cache Storage) is already written to the profile by Chrome; session cookies
+// are the only auth state Chrome normally drops on exit. Persistent cookies and
+// opaque partitioned cookies are left untouched. The caller must hold r.mu.
+func (r *browserRenderer) saveSessionCookies(ctx context.Context) {
+	if r.profile == "" {
+		return
+	}
+
+	// Detach from the parent context so a cancelled crawl can still flush the
+	// login before the browser goes away; the timeout still bounds the call.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
+	res, err := chromedp.CallBrowser(ctx, storage.GetCookies, storage.GetCookiesParams{})
+	if err != nil {
+		log.Printf("save login: read cookies: %v", err)
+		return
+	}
+	params := persistentCookieParams(res.Cookies, time.Now().Add(sessionCookieTTL))
+	if len(params) == 0 {
+		return
+	}
+	if _, err := chromedp.CallBrowser(ctx, storage.SetCookies, storage.SetCookiesParams{Cookies: params}); err != nil {
+		log.Printf("save login: write cookies: %v", err)
+	}
+}
+
+// maybeSaveSessionCookies persists the login at most once per
+// cookieSaveInterval. It is called while a crawl is running so an interrupted
+// run still keeps the session. The caller must hold r.mu.
+func (r *browserRenderer) maybeSaveSessionCookies() {
+	if r.profile == "" || time.Since(r.lastSave) < cookieSaveInterval {
+		return
+	}
+	r.lastSave = time.Now()
+	r.saveSessionCookies(r.ctx)
+}
+
+// persistentCookieParams converts session cookies into cookie parameters that
+// expire at the given time. Persistent and opaque partitioned cookies are
+// skipped because they already survive restarts or cannot be re-set.
+func persistentCookieParams(cookies []*network.Cookie, expires time.Time) []*network.CookieParam {
+	exp := cdp.TimeSinceEpoch(expires.Unix())
+	params := make([]*network.CookieParam, 0, len(cookies))
+	for _, c := range cookies {
+		if c == nil || !c.Session || c.PartitionKeyOpaque {
+			continue
+		}
+		params = append(params, &network.CookieParam{
+			Name:         c.Name,
+			Value:        c.Value,
+			Domain:       c.Domain,
+			Path:         c.Path,
+			Secure:       c.Secure,
+			HTTPOnly:     c.HTTPOnly,
+			SameSite:     c.SameSite,
+			Expires:      exp,
+			Priority:     c.Priority,
+			SourceScheme: c.SourceScheme,
+			SourcePort:   c.SourcePort,
+			PartitionKey: c.PartitionKey,
+		})
+	}
+	return params
 }
 
 // fetchResult holds the outcome of a Chrome navigation.
@@ -91,6 +191,7 @@ func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, e
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	defer r.maybeSaveSessionCookies()
 
 	resp, err := chromedp.Run(r.ctx, chromedp.NavigateResponse(targetURL))
 	if err != nil {
