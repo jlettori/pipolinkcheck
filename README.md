@@ -146,6 +146,7 @@ Options:
   -output <path>          Output CSV file path
   -user-agent <s>         User-Agent header sent with every request
   -verbose                detailed logging output for debugging and monitoring (default true)
+  -log-all                log every visited link in the CSV result, not only broken ones
   -insecure-tls           skips TLS certificate verification (not recommended)
   -no-external            skips checking links outside the allowed prefixes
   -render                 render pages with Chrome before extracting links
@@ -167,6 +168,7 @@ Options:
 | `-output` | *derived from URL* | Output CSV file path (e.g. `pipolinkcheck-www.example.com.csv`) |
 | `-user-agent` | `Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)` | User-Agent header sent with each request |
 | `-verbose` | `true` | Log every crawled URL; use `-verbose=false` to silence |
+| `-log-all` | `false` | Write every visited link to the CSV result, not only broken ones; the `.log` stats file is unchanged |
 | `-insecure-tls` | `false` | Skip TLS certificate verification (only for self-signed sites; not recommended) |
 | `-no-external` | `false` | Skip checking links outside the allowed prefixes |
 | `-render` | `false` | Render pages with Chrome before extracting links (for JavaScript-generated pages) |
@@ -297,6 +299,16 @@ pipolinkcheck -base https://example.com \
 pipolinkcheck -base https://example.com -verbose=false
 ```
 
+### Log every visited link, not only broken ones
+
+By default the CSV report contains only broken links. Add `-log-all` to write
+every visited link to the CSV as well, with its HTTP status code. The CSV is
+streamed continuously; the `.log` stats file is not modified by `-log-all`.
+
+```bash
+pipolinkcheck -base https://example.com -log-all
+```
+
 ### Crawl a site with a self-signed certificate
 
 ```bash
@@ -363,7 +375,7 @@ A semicolon-delimited (`;`) CSV with the following columns:
 | `Source Page` | The page the broken link was discovered on |
 | `Link Name` | Visible link text (hyperlinks) / alt or title attribute |
 | `Selector` | A CSS-like path locating the element on the page (e.g. `main#contents > section.block > p > a`). Everything before `<body>` is omitted; class lists are capped at three classes per element; the full element depth is preserved |
-| `Broken Link` | The URL that failed |
+| `Link` | The URL that was checked (broken, or every visited link with `-log-all`) |
 | `Status Code` | HTTP status returned (e.g. `404`), or one of the internal codes below when the link fails before an HTTP response |
 | `Error message` | Human-readable description of the failure — the standard status description for HTTP errors (e.g. `Not Found`), or the textual error for internal failures (e.g. DNS, TLS, timeout) |
 
@@ -379,7 +391,7 @@ before any HTTP response is received:
 Example report:
 
 ```csv
-Link Type;Source Page;Link Name;Selector;Broken Link;Status Code;Error message
+Link Type;Source Page;Link Name;Selector;Link;Status Code;Error message
 hyperlink;https://www.example.com/;;main#contents > section.block > p > a;https://www.example.com/old-page.html;404;Not Found
 image;https://www.example.com/;banner;header > div.logo > img;https://www.example.com/img/banner.png;500;Internal Server Error
 hyperlink;https://www.example.com/contact;read more;footer > ul.footer-links > li > a;https://www.example.com/privacy;404;Not Found
@@ -392,6 +404,7 @@ Cells are escaped to prevent spreadsheet formula injection.
 
 A human-readable crawl summary: visited resources by MIME type, links enqueued
 by type, and a breakdown of broken links by type and HTTP status code.
+`-log-all` does not modify this file.
 
 ## Development
 

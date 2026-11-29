@@ -37,6 +37,9 @@ func TestNewConfigDefaults(t *testing.T) {
 	if cfg.UserAgent != defaultUserAgent {
 		t.Errorf("UserAgent = %q; want %q", cfg.UserAgent, defaultUserAgent)
 	}
+	if cfg.LogAll {
+		t.Error("LogAll = true; want false by default")
+	}
 	wantOutput := appPrefix + "-example.com.csv"
 	if cfg.OutputFile != wantOutput {
 		t.Errorf("OutputFile = %q; want %q", cfg.OutputFile, wantOutput)
@@ -85,6 +88,21 @@ func TestNewConfigCustom(t *testing.T) {
 	}
 	if cfg.OutputFile != "/tmp/results.csv" {
 		t.Errorf("OutputFile = %q; want %q", cfg.OutputFile, "/tmp/results.csv")
+	}
+}
+
+func TestNewConfigLogAll(t *testing.T) {
+	saveArgs := os.Args
+	defer func() { os.Args = saveArgs }()
+
+	os.Args = []string{"linkcheck", "-log-all"}
+
+	cfg, err := NewConfig()
+	if err != nil {
+		t.Fatalf("NewConfig() unexpected error: %v", err)
+	}
+	if !cfg.LogAll {
+		t.Error("LogAll = false; want true after -log-all")
 	}
 }
 

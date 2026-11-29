@@ -449,6 +449,215 @@ func TestRunWithBrokenLinks(t *testing.T) {
 	}
 }
 
+func TestRunWithoutLogAllOmitsVisitedLinks(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<a href="/ok">OK</a>`))
+	}))
+	defer server.Close()
+
+	outputFile := t.TempDir() + "/test_output.csv"
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:     server.URL + "/",
+		AllowedURLs: server.URL,
+		MaxReqs:     1000,
+		Workers:     2,
+		UserAgent:   "test",
+		OutputFile:  outputFile,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mustNewCrawler(t, cfg)
+	c.Run()
+	c.Close()
+
+	records, err := readCSV(outputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without -log-all the CSV contains only the header; this site has no broken links.
+	if len(records) != 1 {
+		t.Fatalf("expected header only, got %d rows", len(records))
+	}
+}
+
+func TestRunWithLogAllWritesAllVisitedLinksToCSV(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/broken" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Path == "/redir" {
+			http.Redirect(w, r, serverURL(r)+"/ok", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<a href="/broken">Broken</a><a href="/ok">OK</a>`))
+	}))
+	defer server.Close()
+
+	outputFile := t.TempDir() + "/test_output.csv"
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:     server.URL + "/",
+		AllowedURLs: server.URL,
+		MaxReqs:     1000,
+		Workers:     2,
+		UserAgent:   "test",
+		OutputFile:  outputFile,
+		LogAll:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mustNewCrawler(t, cfg)
+	c.Run()
+	c.Close()
+
+	records, err := readCSV(outputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Header renamed Broken Link -> Link.
+	if got := records[0][4]; got != "Link" {
+		t.Fatalf("header[4] = %q; want %q", got, "Link")
+	}
+
+	rows := records[1:]
+	if len(rows) == 0 {
+		t.Fatal("expected CSV rows for visited and broken links")
+	}
+
+	counts := map[string]int{}
+	brokenSeen := 0
+	for _, r := range rows {
+		counts[r[4]]++
+		if r[4] == server.URL+"/broken" {
+			brokenSeen++
+			if r[5] != "404" {
+				t.Errorf("broken status = %q; want 404", r[5])
+			}
+		}
+		if r[4] == server.URL+"/ok" && r[5] != "200" {
+			t.Errorf("visited /ok status = %q; want 200", r[5])
+		}
+	}
+
+	// Every visited link appears; broken links are not duplicated.
+	if counts[server.URL+"/"] != 1 {
+		t.Errorf("root visited count = %d; want 1", counts[server.URL+"/"])
+	}
+	if counts[server.URL+"/ok"] != 1 {
+		t.Errorf("/ok visited count = %d; want 1", counts[server.URL+"/ok"])
+	}
+	if brokenSeen != 1 {
+		t.Errorf("broken count = %d; want 1", brokenSeen)
+	}
+}
+
+func TestRunWithLogAllStreamsCSVDuringCrawl(t *testing.T) {
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseCrawl := func() { releaseOnce.Do(func() { close(release) }) }
+	defer releaseCrawl()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			<-release
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<a href="/ok">OK</a><a href="/slow">Slow</a>`))
+	}))
+	defer server.Close()
+
+	outputFile := t.TempDir() + "/test_output.csv"
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:     server.URL + "/",
+		AllowedURLs: server.URL,
+		MaxReqs:     1000,
+		Workers:     2,
+		UserAgent:   "test",
+		OutputFile:  outputFile,
+		LogAll:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mustNewCrawler(t, cfg)
+
+	done := make(chan struct{})
+	go func() {
+		c.Run()
+		c.Close()
+		close(done)
+	}()
+
+	// A visited link must reach the CSV while the crawl is still running.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		data, _ := os.ReadFile(outputFile)
+		if strings.Contains(string(data), server.URL+"/ok") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("CSV was not updated during the crawl")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	releaseCrawl()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("crawl did not finish after releasing the slow request")
+	}
+}
+
+func serverURL(r *http.Request) string {
+	return "http://" + r.Host
+}
+
+func TestRunWithLogAllDoesNotAddLinksToLogFile(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<a href="/ok">OK</a>`))
+	}))
+	defer server.Close()
+
+	tmp := t.TempDir()
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:     server.URL + "/",
+		AllowedURLs: server.URL,
+		MaxReqs:     1000,
+		Workers:     2,
+		UserAgent:   "test",
+		OutputFile:  tmp + "/test_output.csv",
+		LogAll:      true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := mustNewCrawler(t, cfg)
+	c.Run()
+	c.Close()
+
+	data, err := os.ReadFile(cfg.LogFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// -log-all targets the CSV only; it must not inject link rows into the log.
+	if strings.Contains(string(data), "visited hyperlink") {
+		t.Errorf("log-all leaked visited links into log file:\n%s", data)
+	}
+	if !strings.Contains(string(data), "CRAWL STATISTICS") {
+		t.Errorf("stats log missing summary:\n%s", data)
+	}
+}
+
 func TestProcessLinkOutsideAllowedStillChecked(t *testing.T) {
 	// The broken link points to a server that is NOT part of the allowed URLs.
 	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -666,6 +875,44 @@ func TestProcessTooManyRequestsDecreasesRate(t *testing.T) {
 
 	if got := c.rateLimiter.rate; got != maxReqsPerSecond-1 {
 		t.Errorf("rate after 429 = %d; want %d", got, maxReqsPerSecond-1)
+	}
+}
+
+func TestProcessTooManyRequestsWithLogAllEmitsVisitedNotBroken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:    server.URL,
+		UserAgent:  "test",
+		OutputFile: t.TempDir() + "/test.csv",
+		LogAll:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mustNewCrawler(t, cfg)
+	defer c.Close()
+
+	c.process(Link{URL: server.URL, Type: LinkTypeHyperlink})
+
+	select {
+	case res := <-c.resultCh:
+		if res.broken {
+			t.Fatalf("429 reported as broken: %+v", res)
+		}
+		if res.statusCode != ErrorCode(http.StatusTooManyRequests) {
+			t.Errorf("statusCode = %d; want 429", res.statusCode)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected a visited result for 429 under -log-all")
+	}
+
+	// No broken-link error should have been recorded.
+	if got := c.stats.totalErrors; got != 0 {
+		t.Errorf("totalErrors = %d; want 0", got)
 	}
 }
 

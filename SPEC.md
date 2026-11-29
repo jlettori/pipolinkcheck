@@ -1,6 +1,6 @@
 # PipoLinkCheck — Specification
 
-A concurrent website crawler that discovers and reports broken links. It follows `<a>`, `<img>`, `<link>`, `<script>`, `<video>`, and `<source>` HTML tags, resolves relative URLs against a base URL, enforces scope restrictions, and writes every broken link to a semicolon-delimited CSV report.
+A concurrent website crawler that discovers and reports broken links. It follows `<a>`, `<img>`, `<link>`, `<script>`, `<video>`, and `<source>` HTML tags, resolves relative URLs against a base URL, enforces scope restrictions, and writes every broken link to a semicolon-delimited CSV report (or every visited link with `-log-all`).
 
 **Language:** Go 1.26+  
 **Module:** `github.com/jlettori/pipolinkcheck`  
@@ -21,6 +21,7 @@ A concurrent website crawler that discovers and reports broken links. It follows
 | `-output` | string | *(derived from URL)* | Output CSV file path |
 | `-user-agent` | string | `Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)` | User-Agent header |
 | `-verbose` | bool | `true` | Enable detailed logging |
+| `-log-all` | bool | `false` | Log every visited link in the CSV result, not only broken ones; does not modify `.log` |
 | `-insecure-tls` | bool | `false` | Skip TLS certificate verification |
 | `-no-external` | bool | `false` | Skip links outside allowed URL prefixes |
 | `-render` | bool | `false` | Render pages with Chrome before extracting links |
@@ -82,6 +83,7 @@ type Config struct {
     OutputFile    string // path of the output CSV file
     LogFile       string // path of the stats log file
     Verbose       bool   // enables detailed logging
+    LogAll        bool   // logs every visited link in the CSV result, not only broken ones
     InsecureTLS   bool   // skips TLS verification
     NoExternal    bool   // skips checking links outside allowed prefixes
     Render        bool   // renders pages with Chrome before extracting links
@@ -107,17 +109,19 @@ type Link struct {
 
 ### `BrokenLink`
 
-A link that failed validation, written to the CSV report.
+A checked link written to the CSV report. `broken` is true when validation
+failed; links emitted under `-log-all` have `broken=false` and no error message.
 
 ```go
 type BrokenLink struct {
     linkType   LinkType  // category of resource
     statusCode ErrorCode // HTTP status or internal error code
-    sourcePage string    // page the broken link was found on
+    sourcePage string    // page the link was found on
     linkName   string    // visible text, or alt/title attribute
     selector   string    // CSS-like element path
-    brokenURL  string    // URL that was broken
-    errorMsg   string    // error description
+    brokenURL  string    // URL that was checked
+    errorMsg   string    // error description (empty when not broken)
+    broken     bool      // true when the link failed validation
 }
 ```
 
@@ -307,7 +311,7 @@ On transient failures (timeouts, connection resets, temporary network errors):
 | Source Page | URL of the page where the broken link was found |
 | Link Name | Visible text (hyperlinks), or the `alt`/`title` attribute (assets) |
 | Selector | CSS-like path identifying the element in the page |
-| Broken Link | The URL that failed |
+| Link | The URL that was checked (broken, or every visited link with `-log-all`) |
 | Status Code | HTTP status code or internal error code (1001–1003) |
 | Error message | Human-readable error description |
 
@@ -318,6 +322,7 @@ On transient failures (timeouts, connection resets, temporary network errors):
   - Visited resources grouped by MIME type.
   - Enqueued links grouped by `LinkType`.
   - Broken links grouped by `LinkType` and `ErrorCode`.
+- `-log-all` does not modify this file.
 
 ---
 

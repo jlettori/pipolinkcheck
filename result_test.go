@@ -119,7 +119,7 @@ func TestNewResultWriter(t *testing.T) {
 	if len(records) != 1 {
 		t.Fatalf("expected 1 header row, got %d", len(records))
 	}
-	want := []string{"Link Type", "Source Page", "Link Name", "Selector", "Broken Link", "Status Code", "Error message"}
+	want := []string{"Link Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message"}
 	for i, v := range want {
 		if records[0][i] != v {
 			t.Errorf("header[%d] = %q; want %q", i, records[0][i], v)

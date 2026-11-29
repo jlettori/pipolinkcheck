@@ -67,6 +67,7 @@ type Config struct {
 	OutputFile    string // path of the output CSV file.
 	LogFile       string // path of the stats log file.
 	Verbose       bool   // enables detailed logging output.
+	LogAll        bool   // logs every visited link in the CSV result, not only broken ones.
 	InsecureTLS   bool   // skips TLS certificate verification.
 	NoExternal    bool   // skips checking links outside the allowed prefixes.
 	Render        bool   // renders pages with Chrome before extracting links.
@@ -116,6 +117,7 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs.StringVar(&cfg.OutputFile, "output", "", "Output CSV file path")
 	fs.StringVar(&cfg.UserAgent, "user-agent", defaultUserAgent, "User-Agent header sent with every request")
 	fs.BoolVar(&cfg.Verbose, "verbose", true, "detailed logging output for debugging and monitoring purposes")
+	fs.BoolVar(&cfg.LogAll, "log-all", false, "log every visited link in the CSV result, not only broken ones")
 	fs.BoolVar(&cfg.InsecureTLS, "insecure-tls", false, "skips TLS certificate verification (not recommended)")
 	fs.BoolVar(&cfg.NoExternal, "no-external", false, "skips checking links outside the allowed prefixes")
 	fs.BoolVar(&cfg.Render, "render", false, "render pages with Chrome before extracting links (for JavaScript-generated pages)")

@@ -10,18 +10,21 @@ import (
 	"time"
 )
 
-// BrokenLink holds the data written to the CSV output for each broken resource.
+// BrokenLink holds the data written to the CSV output for each checked resource.
+// Broken links have broken=true; visited links emitted under -log-all have
+// broken=false and no error message.
 type BrokenLink struct {
-	linkType   LinkType  // category of the resource pointed to by the broken link.
+	linkType   LinkType  // category of the resource pointed to.
 	statusCode ErrorCode // HTTP status code, or an internal error code (1001-1003) when no response was received.
-	sourcePage string    // page the broken link was found on.
+	sourcePage string    // page the link was found on.
 	linkName   string    // visible text, or alt/title attribute, of the link.
 	selector   string    // CSS-like path identifying the element's location on the page.
-	brokenURL  string    // URL that was found to be broken.
-	errorMsg   string    // human-readable description of the failure.
+	brokenURL  string    // URL that was checked.
+	errorMsg   string    // human-readable description of the failure (empty when not broken).
+	broken     bool      // true when the link failed validation; false for a merely visited link.
 }
 
-// resultWriter manages the output CSV file and writes broken link records.
+// resultWriter manages the output CSV file and writes checked-link records.
 type resultWriter struct {
 	file      *os.File       // underlying output CSV file.
 	writer    *csv.Writer    // writes CSV rows to file.
@@ -49,7 +52,7 @@ func newResultWriter(filename string) (*resultWriter, error) {
 	w := csv.NewWriter(file)
 	w.Comma = csvSeparator
 
-	err = w.Write([]string{"Link Type", "Source Page", "Link Name", "Selector", "Broken Link", "Status Code", "Error message"})
+	err = w.Write([]string{"Link Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message"})
 	if err != nil {
 		file.Close()
 		return nil, fmt.Errorf("failed to write CSV header: %w", err)
@@ -68,7 +71,7 @@ func newResultWriter(filename string) (*resultWriter, error) {
 	return rw, nil
 }
 
-// writeBrokenLink formats a BrokenLink and buffers it as a CSV row.
+// writeBrokenLink formats a checked link and buffers it as a CSV row.
 func (rw *resultWriter) writeBrokenLink(bl BrokenLink) {
 	status := strconv.Itoa(int(bl.statusCode))
 

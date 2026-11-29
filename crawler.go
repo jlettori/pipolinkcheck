@@ -95,7 +95,11 @@ func (c *Crawler) Run() error {
 		for res := range c.resultCh {
 			c.resultW.writeBrokenLink(res)
 
-			log.Printf("broken %s - %s in page %s - Status %d - error - %s", res.linkType, sanitizeLog(res.brokenURL), sanitizeLog(res.sourcePage), res.statusCode, sanitizeLog(res.errorMsg))
+			// Only actual failures are logged as broken; links emitted under
+			// -log-all are still written to CSV but are not errors.
+			if res.broken {
+				log.Printf("broken %s - %s in page %s - Status %d - error - %s", res.linkType, sanitizeLog(res.brokenURL), sanitizeLog(res.sourcePage), res.statusCode, sanitizeLog(res.errorMsg))
+			}
 		}
 	})
 
@@ -277,6 +281,7 @@ func (c *Crawler) process(link Link) {
 		// a 429 is a rate-limit or bot-challenge page rather than site content,
 		// so it must never be counted as a visited resource nor tokenised for
 		// links below, which would enqueue the challenge page's own links.
+		c.reportVisited(link, resp.StatusCode)
 		c.rateLimiter.Decrease()
 
 		return
@@ -293,11 +298,14 @@ func (c *Crawler) process(link Link) {
 	// than a fault in the link, so it is skipped silently instead of being
 	// reported as a broken link or parsed as page content.
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		c.reportVisited(link, resp.StatusCode)
+
 		return
 	}
 
 	mimeType := c.mimeType(resp.Header.Get("Content-Type"))
 	c.stats.RecordMime(mimeType)
+	c.reportVisited(link, resp.StatusCode)
 
 	if link.Type != LinkTypeHyperlink {
 		return
@@ -401,6 +409,28 @@ func (c *Crawler) reportError(link Link, statusCode ErrorCode, errMsg string) {
 		errorMsg:   errMsg,
 		linkName:   link.LinkName,
 		selector:   link.Selector,
+		broken:     true,
+	}
+}
+
+// reportVisited emits a CSV row for a successfully visited link. It is a no-op
+// unless -log-all is enabled; it does not affect error stats or broken logs.
+func (c *Crawler) reportVisited(link Link, statusCode int) {
+	if c.cfg == nil || !c.cfg.LogAll {
+		return
+	}
+	if c.resultCh == nil {
+		return
+	}
+
+	c.resultCh <- BrokenLink{
+		sourcePage: link.SourcePage,
+		linkType:   link.Type,
+		brokenURL:  link.URL,
+		statusCode: ErrorCode(statusCode),
+		linkName:   link.LinkName,
+		selector:   link.Selector,
+		broken:     false,
 	}
 }
 
@@ -458,6 +488,7 @@ func (c *Crawler) processRendered(link Link) {
 
 	statusCode := res.statusCode
 	if statusCode == http.StatusTooManyRequests {
+		c.reportVisited(link, statusCode)
 		c.rateLimiter.Decrease()
 		return
 	}
@@ -467,11 +498,13 @@ func (c *Crawler) processRendered(link Link) {
 	}
 
 	if statusCode >= 300 && statusCode < 400 {
+		c.reportVisited(link, statusCode)
 		return
 	}
 
 	mimeType := c.mimeType(res.contentType)
 	c.stats.RecordMime(mimeType)
+	c.reportVisited(link, statusCode)
 
 	if link.Type != LinkTypeHyperlink {
 		return
