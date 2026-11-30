@@ -19,9 +19,6 @@ builds:
       - arm64
     binary: >-
       {{ .ProjectName }}_{{ .Os }}_{{ .Arch }}
-    hooks:
-      post:
-        - cmd: ./scripts/sign.sh "{{ .Path }}"
 
 checksum:
   name_template: 'checksums.txt'
