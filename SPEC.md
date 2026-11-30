@@ -34,22 +34,6 @@ A concurrent website crawler that discovers and reports broken links. It follows
 
 ## Types
 
-### `LinkType`
-
-Categorises the HTML element from which a URL was extracted.
-
-```go
-type LinkType int
-
-const (
-    LinkTypeHyperlink LinkType = iota // "hyperlink"
-    LinkTypeImage                     // "image"
-    LinkTypeCSS                       // "css"
-    LinkTypeScript                    // "script"
-    LinkTypeVideo                     // "video"
-)
-```
-
 ### `ErrorCode`
 
 Represents an HTTP status code or an internal error code.
@@ -101,11 +85,11 @@ A discovered URL awaiting fetch.
 
 ```go
 type Link struct {
-    SourcePage string   // page where this link was found
-    URL        string   // resolved absolute URL
-    Type       LinkType // category of the resource
-    LinkName   string   // visible text, or alt/title attribute
-    Selector   string   // CSS-like path identifying the element
+    SourcePage string // page where this link was found
+    URL        string // resolved absolute URL
+    Follow     bool   // true for an <a href> page to fetch as HTML; false for an asset
+    LinkName   string // visible text, or alt/title attribute
+    Selector   string // CSS-like path identifying the element
 }
 ```
 
@@ -116,7 +100,7 @@ failed; links emitted under `-log-all` have `broken=false` and no error message.
 
 ```go
 type BrokenLink struct {
-    linkType   LinkType  // category of resource
+    mimeType   string    // response MIME type, or "unknown" when no response was received
     statusCode ErrorCode // HTTP status or internal error code
     sourcePage string    // page the link was found on
     linkName   string    // visible text, or alt/title attribute
@@ -171,8 +155,8 @@ type BrokenLink struct {
 |----------|-----------|-------------|
 | `NewStats` | `func NewStats() *Stats` | Creates a zero-value `Stats`. |
 | `(*Stats).RecordMime` | `func (st *Stats) RecordMime(mime string)` | Increments counter for a MIME type. |
-| `(*Stats).RecordLink` | `func (st *Stats) RecordLink(linkType LinkType)` | Increments count of enqueued links of a type. |
-| `(*Stats).RecordError` | `func (st *Stats) RecordError(linkType LinkType, statusCode ErrorCode)` | Records a broken link by type and status. |
+| `(*Stats).RecordLink` | `func (st *Stats) RecordLink()` | Increments the count of enqueued links. |
+| `(*Stats).RecordError` | `func (st *Stats) RecordError(mime string, statusCode ErrorCode)` | Records a broken link by MIME type and status. |
 | `(*Stats).Print` | `func (st *Stats) Print(w io.Writer)` | Writes the crawl summary to `w`. |
 
 ### Rate Limiter
@@ -241,7 +225,7 @@ main()
  │   │           ├─ if Render: processRendered() via Chrome
  │   │           ├─ otherwise fetch URL via HTTP client
  │   │           ├─ record MIME type in Stats
- │   │           ├─ if hyperlink + text/html:
+ │   │           ├─ if follow + text/html:
  │   │           │   ├─ NewHTMLPage()
  │   │           │   └─ ExtractLinks()
  │   │           │       ├─ tokenise HTML
@@ -314,7 +298,7 @@ On transient failures (timeouts, connection resets, temporary network errors):
 
 | Column | Content |
 |--------|---------|
-| Link Type | `hyperlink`, `image`, `css`, `script`, or `video` |
+| MIME Type | Response `Content-Type` (e.g. `text/html`, `image/png`), or `unknown` when no response was received |
 | Source Page | URL of the page where the broken link was found |
 | Link Name | Visible text (hyperlinks), or the `alt`/`title` attribute (assets) |
 | Selector | CSS-like path identifying the element in the page |
@@ -327,8 +311,8 @@ On transient failures (timeouts, connection resets, temporary network errors):
 - **Path:** `<output>.log`
 - Contains:
   - Visited resources grouped by MIME type.
-  - Enqueued links grouped by `LinkType`.
-  - Broken links grouped by `LinkType` and `ErrorCode`.
+  - Total number of enqueued links.
+  - Broken links grouped by MIME type and `ErrorCode`.
 - `-log-all` does not modify this file.
 
 ---

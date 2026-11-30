@@ -65,6 +65,7 @@ func TestNewCrawler(t *testing.T) {
 
 func TestProcess_404(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer server.Close()
@@ -80,7 +81,7 @@ func TestProcess_404(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/broken", Type: LinkTypeHyperlink})
+	c.process(Link{SourcePage: server.URL, URL: server.URL + "/broken", Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -89,6 +90,9 @@ func TestProcess_404(t *testing.T) {
 		}
 		if res.brokenURL != server.URL+"/broken" {
 			t.Errorf("expected URL %s, got %s", server.URL+"/broken", res.brokenURL)
+		}
+		if res.mimeType != "text/html" {
+			t.Errorf("mimeType = %q; want %q", res.mimeType, "text/html")
 		}
 	default:
 		t.Error("expected a broken link result for 404")
@@ -114,7 +118,7 @@ func TestProcess_200HTML(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/", Type: LinkTypeHyperlink})
+	c.process(Link{SourcePage: server.URL, URL: server.URL + "/", Follow: true})
 
 	if _, ok := c.visited.Load(server.URL + "/page1"); !ok {
 		t.Error("expected /page1 to be visited")
@@ -140,7 +144,7 @@ func TestProcess_NonHTML(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/", Type: LinkTypeHyperlink})
+	c.process(Link{SourcePage: server.URL, URL: server.URL + "/", Follow: true})
 
 	count := 0
 	c.visited.Range(func(_, _ any) bool {
@@ -172,7 +176,7 @@ func TestProcessVerbose(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/", Type: LinkTypeHyperlink})
+	c.process(Link{SourcePage: server.URL, URL: server.URL + "/", Follow: true})
 
 	if _, ok := c.visited.Load(server.URL + "/ok"); !ok {
 		t.Error("expected /ok to be visited")
@@ -198,7 +202,7 @@ func TestProcessExcluded(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/excluded", Type: LinkTypeHyperlink})
+	c.process(Link{SourcePage: server.URL, URL: server.URL + "/excluded", Follow: true})
 
 	count := 0
 	c.visited.Range(func(_, _ any) bool {
@@ -229,7 +233,7 @@ func TestProcessNonHTMLInitial(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: "", URL: server.URL + "/", Type: LinkTypeHyperlink})
+	c.process(Link{SourcePage: "", URL: server.URL + "/", Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -263,7 +267,7 @@ func TestProcessNonHyperlink(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/", Type: LinkTypeImage})
+	c.process(Link{SourcePage: server.URL, URL: server.URL + "/"})
 
 	// Non-hyperlinks use HEAD, so extraction won't run. No visited URLs expected.
 	count := 0
@@ -302,7 +306,7 @@ func TestProcessNonHyperlink_headMethodNotAllowedFallsBackToGET(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/img.png", Type: LinkTypeImage})
+	c.process(Link{SourcePage: server.URL, URL: server.URL + "/img.png"})
 
 	select {
 	case res := <-c.resultCh:
@@ -336,7 +340,7 @@ func TestProcessNonHyperlinkBroken(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/img.png", Type: LinkTypeImage})
+	c.process(Link{SourcePage: server.URL, URL: server.URL + "/img.png"})
 
 	select {
 	case res := <-c.resultCh:
@@ -399,14 +403,15 @@ func TestRun(t *testing.T) {
 	if len(records) < 1 {
 		t.Fatal("expected at least header row")
 	}
-	if records[0][0] != "Link Type" {
-		t.Errorf("header[0] = %q; want %q", records[0][0], "Link Type")
+	if records[0][0] != "MIME Type" {
+		t.Errorf("header[0] = %q; want %q", records[0][0], "MIME Type")
 	}
 }
 
 func TestRunWithBrokenLinks(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/broken" {
+			w.Header().Set("Content-Type", "text/html")
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -438,8 +443,11 @@ func TestRunWithBrokenLinks(t *testing.T) {
 	if len(records) != 2 {
 		t.Fatalf("expected 2 rows (header + 1 broken), got %d", len(records))
 	}
-	if records[0][0] != "Link Type" {
-		t.Errorf("header[0] = %q; want %q", records[0][0], "Link Type")
+	if records[0][0] != "MIME Type" {
+		t.Errorf("header[0] = %q; want %q", records[0][0], "MIME Type")
+	}
+	if records[1][0] != "text/html" {
+		t.Errorf("mime type = %q; want %q", records[1][0], "text/html")
 	}
 	if records[1][5] != "404" {
 		t.Errorf("expected status 404, got %q", records[1][5])
@@ -683,7 +691,7 @@ func TestProcessLinkOutsideAllowedStillChecked(t *testing.T) {
 	defer c.Close()
 
 	linkURL := external.URL + "/broken"
-	c.process(Link{SourcePage: site.URL, URL: linkURL, Type: LinkTypeHyperlink})
+	c.process(Link{SourcePage: site.URL, URL: linkURL, Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -724,7 +732,7 @@ func TestProcessLinkOutsideAllowedNotCrawled(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: site.URL, URL: external.URL + "/", Type: LinkTypeHyperlink})
+	c.process(Link{SourcePage: site.URL, URL: external.URL + "/", Follow: true})
 
 	if _, ok := c.visited.Load(external.URL + "/child"); ok {
 		t.Error("expected links on a page outside the allowed prefixes NOT to be crawled")
@@ -765,7 +773,7 @@ func TestProcessLinkOutsideAllowedNotCheckedWhenNoExternal(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: site.URL, URL: external.URL + "/broken", Type: LinkTypeHyperlink})
+	c.process(Link{SourcePage: site.URL, URL: external.URL + "/broken", Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -826,7 +834,7 @@ func TestSafeProcessRecoversPanic(t *testing.T) {
 		resultCh: make(chan BrokenLink, 1),
 	}
 
-	c.safeProcess(Link{URL: "https://example.com/", Type: LinkTypeHyperlink})
+	c.safeProcess(Link{URL: "https://example.com/", Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -871,7 +879,7 @@ func TestProcessTooManyRequestsDecreasesRate(t *testing.T) {
 		visited:  sync.Map{},
 	}
 
-	c.process(Link{URL: server.URL, Type: LinkTypeHyperlink})
+	c.process(Link{URL: server.URL, Follow: true})
 
 	if got := c.rateLimiter.rate; got != maxReqsPerSecond-1 {
 		t.Errorf("rate after 429 = %d; want %d", got, maxReqsPerSecond-1)
@@ -896,7 +904,7 @@ func TestProcessTooManyRequestsWithLogAllEmitsVisitedNotBroken(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{URL: server.URL, Type: LinkTypeHyperlink})
+	c.process(Link{URL: server.URL, Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -949,7 +957,7 @@ func TestProcessTooManyRequestsIgnoresErrorPage(t *testing.T) {
 		visited:  sync.Map{},
 	}
 
-	c.process(Link{URL: server.URL, Type: LinkTypeHyperlink})
+	c.process(Link{URL: server.URL, Follow: true})
 
 	if got := c.visitedCount.Load(); got != 0 {
 		t.Errorf("links enqueued from 429 body = %d; want 0", got)
@@ -990,7 +998,7 @@ func TestProcessSkipsOutOfScopeRedirectSilently(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{URL: origin.URL, Type: LinkTypeHyperlink})
+	c.process(Link{URL: origin.URL, Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -1140,7 +1148,7 @@ func TestProcessAfterCancellationReportsNothing(t *testing.T) {
 	c := NewCrawler(ctx, cfg, rw)
 	defer c.Close()
 
-	c.process(Link{URL: server.URL + "/missing", Type: LinkTypeHyperlink})
+	c.process(Link{URL: server.URL + "/missing", Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -1180,7 +1188,7 @@ func TestEnqueueLinkUnblocksOnCancellation(t *testing.T) {
 
 	enqueued := make(chan struct{})
 	go func() {
-		c.enqueueLink(Link{URL: "https://example.com/blocked", Type: LinkTypeHyperlink})
+		c.enqueueLink(Link{URL: "https://example.com/blocked", Follow: true})
 		close(enqueued)
 	}()
 
@@ -1255,7 +1263,7 @@ func TestProcessRequestConstructionFails(t *testing.T) {
 		resultCh:   make(chan BrokenLink, 1),
 	}
 
-	c.process(Link{URL: "http://[::1", Type: LinkTypeHyperlink})
+	c.process(Link{URL: "http://[::1", Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -1297,7 +1305,7 @@ func TestProcessHeadFallbackGETFails(t *testing.T) {
 		resultCh:   make(chan BrokenLink, 2),
 	}
 
-	c.process(Link{URL: "https://example.com/img.png", Type: LinkTypeImage})
+	c.process(Link{URL: "https://example.com/img.png"})
 
 	if transport.head.Load() != 1 {
 		t.Errorf("HEAD requests = %d; want 1", transport.head.Load())
@@ -1327,7 +1335,7 @@ func TestEnqueueLinkDeduplicates(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	l := Link{URL: "https://example.com/page", Type: LinkTypeHyperlink}
+	l := Link{URL: "https://example.com/page", Follow: true}
 	c.enqueueLink(l)
 	c.enqueueLink(l)
 
@@ -1351,7 +1359,7 @@ func TestEnqueueLinkWithoutContext(t *testing.T) {
 		linkCh: make(chan Link, 1),
 	}
 
-	c.enqueueLink(Link{URL: "https://example.com/page", Type: LinkTypeHyperlink})
+	c.enqueueLink(Link{URL: "https://example.com/page", Follow: true})
 
 	select {
 	case l := <-c.linkCh:
@@ -1375,8 +1383,8 @@ func TestEnqueueLinkStopsAtLimit(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.enqueueLink(Link{URL: "https://example.com/one", Type: LinkTypeHyperlink})
-	c.enqueueLink(Link{URL: "https://example.com/two", Type: LinkTypeHyperlink})
+	c.enqueueLink(Link{URL: "https://example.com/one", Follow: true})
+	c.enqueueLink(Link{URL: "https://example.com/two", Follow: true})
 
 	if got := c.visitedCount.Load(); got != 1 {
 		t.Errorf("visitedCount = %d; want 1 (second link must be dropped at the limit)", got)
@@ -1550,23 +1558,29 @@ func TestReportError(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	link := Link{SourcePage: "src", URL: "https://example.com/broken", Type: LinkTypeHyperlink}
+	link := Link{SourcePage: "src", URL: "https://example.com/broken", Follow: true}
 
-	c.reportError(link, 404, "")
+	c.reportError(link, "text/html", 404, "")
 	select {
 	case res := <-c.resultCh:
 		if res.sourcePage != "src" || res.brokenURL != "https://example.com/broken" || res.statusCode != 404 {
 			t.Errorf("unexpected result: %+v", res)
 		}
+		if res.mimeType != "text/html" {
+			t.Errorf("mimeType = %q; want %q", res.mimeType, "text/html")
+		}
 	default:
 		t.Error("expected a result on the channel")
 	}
 
-	c.reportError(link, 0, "connection refused")
+	c.reportError(link, "", 0, "connection refused")
 	select {
 	case res := <-c.resultCh:
 		if res.errorMsg != "connection refused" || res.statusCode != 0 {
 			t.Errorf("unexpected result: %+v", res)
+		}
+		if res.mimeType != "unknown" {
+			t.Errorf("mimeType = %q; want %q", res.mimeType, "unknown")
 		}
 	default:
 		t.Error("expected a result on the channel")
@@ -1653,7 +1667,7 @@ func TestProcessConcurrencyIsBounded(t *testing.T) {
 
 	const links = 60
 	for i := range links {
-		c.enqueueLink(Link{URL: fmt.Sprintf("%s/p%d", server.URL, i), Type: LinkTypeHyperlink})
+		c.enqueueLink(Link{URL: fmt.Sprintf("%s/p%d", server.URL, i), Follow: true})
 	}
 	c.Run()
 

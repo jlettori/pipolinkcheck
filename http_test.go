@@ -125,7 +125,7 @@ func TestDoRetriesOnTimeoutThenSucceeds(t *testing.T) {
 	defer srv.Close()
 
 	c := newRetryCrawler(t, shortTimeoutClient(100*time.Millisecond))
-	resp := c.do(Link{URL: srv.URL, Type: LinkTypeHyperlink}, "GET")
+	resp := c.do(Link{URL: srv.URL, Follow: true}, "GET")
 	if resp == nil {
 		t.Fatalf("do() returned nil; want a successful response after retry")
 	}
@@ -146,7 +146,7 @@ func TestDoRetriesExhaustedThenReportsError(t *testing.T) {
 	defer srv.Close()
 
 	c := newRetryCrawler(t, shortTimeoutClient(50*time.Millisecond))
-	resp := c.do(Link{URL: srv.URL, Type: LinkTypeHyperlink}, "GET")
+	resp := c.do(Link{URL: srv.URL, Follow: true}, "GET")
 	if resp != nil {
 		resp.Body.Close()
 		t.Fatalf("do() returned a response; want nil after retries are exhausted")
@@ -175,7 +175,7 @@ func TestDoDoesNotRetryPermanentError(t *testing.T) {
 	}}
 
 	c := newRetryCrawler(t, client)
-	resp := c.do(Link{URL: "http://nonexistent.invalid/", Type: LinkTypeHyperlink}, "GET")
+	resp := c.do(Link{URL: "http://nonexistent.invalid/", Follow: true}, "GET")
 	if resp != nil {
 		resp.Body.Close()
 		t.Fatalf("do() returned a response; want nil for a permanent error")
@@ -200,7 +200,7 @@ func TestDoSetsUserAgent(t *testing.T) {
 	defer srv.Close()
 
 	c := newRetryCrawler(t, &http.Client{})
-	resp := c.do(Link{URL: srv.URL, Type: LinkTypeHyperlink}, "GET")
+	resp := c.do(Link{URL: srv.URL, Follow: true}, "GET")
 	if resp == nil {
 		t.Fatal("do() returned nil; want a response")
 	}
@@ -213,7 +213,7 @@ func TestDoSetsUserAgent(t *testing.T) {
 		gotUA = r.Header.Get("User-Agent")
 		w.WriteHeader(http.StatusOK)
 	})
-	resp = c.do(Link{URL: srv.URL, Type: LinkTypeHyperlink}, "GET")
+	resp = c.do(Link{URL: srv.URL, Follow: true}, "GET")
 	if resp == nil {
 		t.Fatal("do() returned nil; want a response")
 	}
@@ -225,7 +225,7 @@ func TestDoSetsUserAgent(t *testing.T) {
 
 func TestDoReportsRequestConstructionError(t *testing.T) {
 	c := newRetryCrawler(t, &http.Client{})
-	resp := c.do(Link{URL: "http://[::1", Type: LinkTypeHyperlink}, "GET")
+	resp := c.do(Link{URL: "http://[::1", Follow: true}, "GET")
 	if resp != nil {
 		resp.Body.Close()
 		t.Fatalf("do() returned a response; want nil for an invalid URL")

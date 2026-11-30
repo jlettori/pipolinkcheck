@@ -47,7 +47,7 @@ func TestPeriodicFlush(t *testing.T) {
 
 	bl := BrokenLink{
 		sourcePage: "https://example.com/page",
-		linkType:   LinkTypeHyperlink,
+		mimeType:   "text/html",
 		brokenURL:  "https://example.com/broken",
 		statusCode: 404,
 	}
@@ -76,8 +76,8 @@ func TestPeriodicFlushWritesMultipleRows(t *testing.T) {
 	defer rw.Close()
 
 	links := []BrokenLink{
-		{sourcePage: "https://site1.com", linkType: LinkTypeHyperlink, brokenURL: "https://site1.com/a", statusCode: 404},
-		{sourcePage: "https://site2.com", linkType: LinkTypeImage, brokenURL: "https://site2.com/b.png", statusCode: 0, errorMsg: "connection reset"},
+		{sourcePage: "https://site1.com", mimeType: "text/html", brokenURL: "https://site1.com/a", statusCode: 404},
+		{sourcePage: "https://site2.com", mimeType: "image/png", brokenURL: "https://site2.com/b.png", statusCode: 0, errorMsg: "connection reset"},
 	}
 	for _, bl := range links {
 		rw.writeBrokenLink(bl)
@@ -119,7 +119,7 @@ func TestNewResultWriter(t *testing.T) {
 	if len(records) != 1 {
 		t.Fatalf("expected 1 header row, got %d", len(records))
 	}
-	want := []string{"Link Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message"}
+	want := []string{"MIME Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message"}
 	for i, v := range want {
 		if records[0][i] != v {
 			t.Errorf("header[%d] = %q; want %q", i, records[0][i], v)
@@ -136,7 +136,7 @@ func TestWriteBrokenLink(t *testing.T) {
 
 	bl := BrokenLink{
 		sourcePage: "https://example.com/page",
-		linkType:   LinkTypeHyperlink,
+		mimeType:   "text/html",
 		brokenURL:  "https://example.com/broken",
 		statusCode: 404,
 	}
@@ -150,7 +150,7 @@ func TestWriteBrokenLink(t *testing.T) {
 	if len(records) != 2 {
 		t.Fatalf("expected 2 rows (header + data), got %d", len(records))
 	}
-	want := []string{"hyperlink", "https://example.com/page", "", "", "https://example.com/broken", "404", ""}
+	want := []string{"text/html", "https://example.com/page", "", "", "https://example.com/broken", "404", ""}
 	for i, v := range want {
 		if records[1][i] != v {
 			t.Errorf("row[%d] = %q; want %q", i, records[1][i], v)
@@ -167,7 +167,7 @@ func TestWriteBrokenLinkWithError(t *testing.T) {
 
 	bl := BrokenLink{
 		sourcePage: "https://example.com/page",
-		linkType:   LinkTypeImage,
+		mimeType:   "image/png",
 		brokenURL:  "https://example.com/img.png",
 		statusCode: 0,
 		errorMsg:   "connection refused",
@@ -182,7 +182,7 @@ func TestWriteBrokenLinkWithError(t *testing.T) {
 	if len(records) != 2 {
 		t.Fatalf("expected 2 rows (header + data), got %d", len(records))
 	}
-	want := []string{"image", "https://example.com/page", "", "", "https://example.com/img.png", "0", "connection refused"}
+	want := []string{"image/png", "https://example.com/page", "", "", "https://example.com/img.png", "0", "connection refused"}
 	for i, v := range want {
 		if records[1][i] != v {
 			t.Errorf("row[%d] = %q; want %q", i, records[1][i], v)
@@ -233,8 +233,8 @@ func TestWriteBrokenLinkMultiple(t *testing.T) {
 	}
 
 	links := []BrokenLink{
-		{sourcePage: "https://site1.com", linkType: LinkTypeHyperlink, brokenURL: "https://site1.com/a", statusCode: 404},
-		{sourcePage: "https://site2.com", linkType: LinkTypeImage, brokenURL: "https://site2.com/b.png", statusCode: 0, errorMsg: "connection reset"},
+		{sourcePage: "https://site1.com", mimeType: "text/html", brokenURL: "https://site1.com/a", statusCode: 404},
+		{sourcePage: "https://site2.com", mimeType: "image/png", brokenURL: "https://site2.com/b.png", statusCode: 0, errorMsg: "connection reset"},
 	}
 	for _, bl := range links {
 		rw.writeBrokenLink(bl)
@@ -265,7 +265,7 @@ func TestWriteBrokenLinkStripsNewlinesFromCells(t *testing.T) {
 
 	bl := BrokenLink{
 		sourcePage: "https://example.com/page\n",
-		linkType:   LinkTypeHyperlink,
+		mimeType:   "text/html",
 		brokenURL:  "https://example.com/broken",
 		linkName:   "UTPF (Union des Transports Publics et Ferroviaires)\r\n\nUTPF",
 		statusCode: 404,
@@ -297,7 +297,7 @@ func TestWriteBrokenLinkWithLinkName(t *testing.T) {
 
 	bl := BrokenLink{
 		sourcePage: "https://example.com/page",
-		linkType:   LinkTypeHyperlink,
+		mimeType:   "text/html",
 		brokenURL:  "https://example.com/broken",
 		linkName:   "Click Here",
 		statusCode: 404,
@@ -312,8 +312,8 @@ func TestWriteBrokenLinkWithLinkName(t *testing.T) {
 	if len(records) != 2 {
 		t.Fatalf("expected 2 rows, got %d", len(records))
 	}
-	if records[1][0] != "hyperlink" {
-		t.Errorf("LinkType = %q; want %q", records[1][0], "hyperlink")
+	if records[1][0] != "text/html" {
+		t.Errorf("MIME Type = %q; want %q", records[1][0], "text/html")
 	}
 	if records[1][5] != "404" {
 		t.Errorf("Status = %q; want %q", records[1][5], "404")
@@ -335,7 +335,7 @@ func TestWriteBrokenLinkSpecialChars(t *testing.T) {
 
 	bl := BrokenLink{
 		sourcePage: "https://example.com/page,1",
-		linkType:   LinkTypeHyperlink,
+		mimeType:   "text/html",
 		brokenURL:  "https://example.com/broken?q=a,b",
 		statusCode: 0,
 		errorMsg:   `timeout: "connection"`,

@@ -45,16 +45,15 @@ const (
 var errInvalidBaseURL = errors.New("invalid base URL")
 
 var tagMap = map[string]struct {
-	linkType LinkType // linkType is the kind of resource the element points to.
-	urlAttr  string   // urlAttr is the attribute holding the element's URL.
-	nameAttr string   // nameAttr is the attribute holding the element's link text.
+	urlAttr  string // urlAttr is the attribute holding the element's URL.
+	nameAttr string // nameAttr is the attribute holding the element's link text.
 }{
-	"a":      {linkType: LinkTypeHyperlink, urlAttr: "href", nameAttr: "title"},
-	"img":    {linkType: LinkTypeImage, urlAttr: "src", nameAttr: "alt"},
-	"link":   {linkType: LinkTypeCSS, urlAttr: "href", nameAttr: "title"},
-	"script": {linkType: LinkTypeScript, urlAttr: "src", nameAttr: "title"},
-	"video":  {linkType: LinkTypeVideo, urlAttr: "src", nameAttr: "title"},
-	"source": {linkType: LinkTypeVideo, urlAttr: "src", nameAttr: "title"},
+	"a":      {urlAttr: "href", nameAttr: "title"},
+	"img":    {urlAttr: "src", nameAttr: "alt"},
+	"link":   {urlAttr: "href", nameAttr: "title"},
+	"script": {urlAttr: "src", nameAttr: "title"},
+	"video":  {urlAttr: "src", nameAttr: "title"},
+	"source": {urlAttr: "src", nameAttr: "title"},
 }
 
 // Config holds all user-configurable settings for the crawl.

@@ -36,11 +36,11 @@ type Crawler struct {
 
 // Link represents a discovered URL and its context within the crawled site.
 type Link struct {
-	SourcePage string   // URL of the page where this link was found.
-	URL        string   // resolved absolute URL.
-	Type       LinkType // category of the resource.
-	LinkName   string   // visible text, or alt/title attribute, of the link.
-	Selector   string   // CSS-like path identifying the element's location on the page.
+	SourcePage string // URL of the page where this link was found.
+	URL        string // resolved absolute URL.
+	Follow     bool   // true for an <a href> page to fetch as HTML; false for an asset.
+	LinkName   string // visible text, or alt/title attribute, of the link.
+	Selector   string // CSS-like path identifying the element's location on the page.
 }
 
 // NewCrawler creates a fully initialised Crawler from a Config, writing broken
@@ -98,7 +98,7 @@ func (c *Crawler) Run() error {
 			// Only actual failures are logged as broken; links emitted under
 			// -log-all are still written to CSV but are not errors.
 			if res.broken {
-				log.Printf("broken %s - %s in page %s - Status %d - error - %s", res.linkType, sanitizeLog(res.brokenURL), sanitizeLog(res.sourcePage), res.statusCode, sanitizeLog(res.errorMsg))
+				log.Printf("broken %s - %s in page %s - Status %d - error - %s", res.mimeType, sanitizeLog(res.brokenURL), sanitizeLog(res.sourcePage), res.statusCode, sanitizeLog(res.errorMsg))
 			}
 		}
 	})
@@ -108,7 +108,7 @@ func (c *Crawler) Run() error {
 	}
 
 	log.Printf("Starting crawl on %s...", c.cfg.BaseURL)
-	c.enqueueLink(Link{SourcePage: "", URL: c.cfg.BaseURL, Type: LinkTypeHyperlink})
+	c.enqueueLink(Link{SourcePage: "", URL: c.cfg.BaseURL, Follow: true})
 	c.wg.Wait()
 	close(c.linkCh)
 	close(c.resultCh)
@@ -221,7 +221,7 @@ func (c *Crawler) safeProcess(link Link) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("panic while processing %s: %v\n%s", sanitizeLog(link.URL), r, debug.Stack())
-			c.reportError(link, errCodeProcessingPanic, fmt.Sprintf("panic: %v", r))
+			c.reportError(link, "", errCodeProcessingPanic, fmt.Sprintf("panic: %v", r))
 		}
 	}()
 
@@ -245,7 +245,7 @@ func (c *Crawler) process(link Link) {
 		log.Printf("Crawling: %s", sanitizeLog(link.URL))
 	}
 	method := http.MethodGet
-	if link.Type != LinkTypeHyperlink {
+	if !link.Follow {
 		method = http.MethodHead
 	}
 
@@ -263,7 +263,7 @@ func (c *Crawler) process(link Link) {
 
 	// Servers that don't implement HEAD commonly answer 405/501 even though the
 	// resource itself is fine, so verify asset links with GET before declaring them broken.
-	if link.Type != LinkTypeHyperlink && (resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
+	if !link.Follow && (resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
 		drainAndClose(resp)
 		resp = c.do(link, http.MethodGet)
 		if resp == nil {
@@ -276,18 +276,20 @@ func (c *Crawler) process(link Link) {
 	// and redirect responses no longer force a fresh TCP/TLS handshake per link.
 	defer drainAndClose(resp)
 
+	mimeType := c.mimeType(resp.Header.Get("Content-Type"))
+
 	if resp.StatusCode == http.StatusTooManyRequests {
 		// Throttled by the origin: back the rate off and stop here. The body of
 		// a 429 is a rate-limit or bot-challenge page rather than site content,
 		// so it must never be counted as a visited resource nor tokenised for
 		// links below, which would enqueue the challenge page's own links.
-		c.reportVisited(link, resp.StatusCode)
+		c.reportVisited(link, mimeType, resp.StatusCode)
 		c.rateLimiter.Decrease()
 
 		return
 	}
 	if resp.StatusCode >= 400 {
-		c.reportError(link, ErrorCode(resp.StatusCode), statusMessage(ErrorCode(resp.StatusCode)))
+		c.reportError(link, mimeType, ErrorCode(resp.StatusCode), statusMessage(ErrorCode(resp.StatusCode)))
 
 		return
 	}
@@ -298,16 +300,15 @@ func (c *Crawler) process(link Link) {
 	// than a fault in the link, so it is skipped silently instead of being
 	// reported as a broken link or parsed as page content.
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		c.reportVisited(link, resp.StatusCode)
+		c.reportVisited(link, mimeType, resp.StatusCode)
 
 		return
 	}
 
-	mimeType := c.mimeType(resp.Header.Get("Content-Type"))
 	c.stats.RecordMime(mimeType)
-	c.reportVisited(link, resp.StatusCode)
+	c.reportVisited(link, mimeType, resp.StatusCode)
 
-	if link.Type != LinkTypeHyperlink {
+	if !link.Follow {
 		return
 	}
 
@@ -320,7 +321,7 @@ func (c *Crawler) process(link Link) {
 		page := NewHTMLPage(c, body, link.URL)
 		page.ExtractLinks()
 	} else if link.SourcePage == "" {
-		c.reportError(link, ErrorCode(resp.StatusCode), "initial URL is not an HTML page")
+		c.reportError(link, mimeType, ErrorCode(resp.StatusCode), "initial URL is not an HTML page")
 	}
 }
 
@@ -369,7 +370,7 @@ func (c *Crawler) enqueueLink(l Link) {
 
 	if _, loaded := c.visited.LoadOrStore(l.URL, true); !loaded {
 		c.visitedCount.Add(1)
-		c.stats.RecordLink(l.Type)
+		c.stats.RecordLink()
 		c.wg.Add(1)
 
 		select {
@@ -397,13 +398,16 @@ func (c *Crawler) atLinkLimit() bool {
 	return false
 }
 
-// reportError records a broken-link in the stats and sends it to the resultCh channel.
-func (c *Crawler) reportError(link Link, statusCode ErrorCode, errMsg string) {
-	c.stats.RecordError(link.Type, statusCode)
+// reportError records a broken link in the stats and sends it to the resultCh
+// channel. mimeType is the response's MIME type, or empty when no response was
+// received.
+func (c *Crawler) reportError(link Link, mimeType string, statusCode ErrorCode, errMsg string) {
+	mimeType = normalizeMime(mimeType)
+	c.stats.RecordError(mimeType, statusCode)
 
 	c.resultCh <- BrokenLink{
 		sourcePage: link.SourcePage,
-		linkType:   link.Type,
+		mimeType:   mimeType,
 		brokenURL:  link.URL,
 		statusCode: statusCode,
 		errorMsg:   errMsg,
@@ -415,7 +419,7 @@ func (c *Crawler) reportError(link Link, statusCode ErrorCode, errMsg string) {
 
 // reportVisited emits a CSV row for a successfully visited link. It is a no-op
 // unless -log-all is enabled; it does not affect error stats or broken logs.
-func (c *Crawler) reportVisited(link Link, statusCode int) {
+func (c *Crawler) reportVisited(link Link, mimeType string, statusCode int) {
 	if c.cfg == nil || !c.cfg.LogAll {
 		return
 	}
@@ -425,7 +429,7 @@ func (c *Crawler) reportVisited(link Link, statusCode int) {
 
 	c.resultCh <- BrokenLink{
 		sourcePage: link.SourcePage,
-		linkType:   link.Type,
+		mimeType:   normalizeMime(mimeType),
 		brokenURL:  link.URL,
 		statusCode: ErrorCode(statusCode),
 		linkName:   link.LinkName,
@@ -461,7 +465,7 @@ func (c *Crawler) isAllowed(targetURL string) bool {
 // authenticated intranet content are rendered before links are extracted.
 func (c *Crawler) processRendered(link Link) {
 	if c.browser == nil {
-		c.reportError(link, errCodeRequestFailed, "chrome renderer not available")
+		c.reportError(link, "", errCodeRequestFailed, "chrome renderer not available")
 		return
 	}
 	if c.cancelled() {
@@ -476,37 +480,37 @@ func (c *Crawler) processRendered(link Link) {
 		return
 	}
 
-	wantHTML := link.Type == LinkTypeHyperlink
+	wantHTML := link.Follow
 	res, err := c.browser.Fetch(link.URL, wantHTML)
 	if err != nil {
 		if c.cancelled() {
 			return
 		}
-		c.reportError(link, errCodeRequestFailed, err.Error())
-		return
-	}
-
-	statusCode := res.statusCode
-	if statusCode == http.StatusTooManyRequests {
-		c.reportVisited(link, statusCode)
-		c.rateLimiter.Decrease()
-		return
-	}
-	if statusCode >= 400 {
-		c.reportError(link, ErrorCode(statusCode), statusMessage(ErrorCode(statusCode)))
-		return
-	}
-
-	if statusCode >= 300 && statusCode < 400 {
-		c.reportVisited(link, statusCode)
+		c.reportError(link, "", errCodeRequestFailed, err.Error())
 		return
 	}
 
 	mimeType := c.mimeType(res.contentType)
-	c.stats.RecordMime(mimeType)
-	c.reportVisited(link, statusCode)
+	statusCode := res.statusCode
+	if statusCode == http.StatusTooManyRequests {
+		c.reportVisited(link, mimeType, statusCode)
+		c.rateLimiter.Decrease()
+		return
+	}
+	if statusCode >= 400 {
+		c.reportError(link, mimeType, ErrorCode(statusCode), statusMessage(ErrorCode(statusCode)))
+		return
+	}
 
-	if link.Type != LinkTypeHyperlink {
+	if statusCode >= 300 && statusCode < 400 {
+		c.reportVisited(link, mimeType, statusCode)
+		return
+	}
+
+	c.stats.RecordMime(mimeType)
+	c.reportVisited(link, mimeType, statusCode)
+
+	if !link.Follow {
 		return
 	}
 
@@ -518,6 +522,6 @@ func (c *Crawler) processRendered(link Link) {
 		page := NewHTMLPage(c, strings.NewReader(res.body), link.URL)
 		page.ExtractLinks()
 	} else if link.SourcePage == "" {
-		c.reportError(link, ErrorCode(statusCode), "initial URL is not an HTML page")
+		c.reportError(link, mimeType, ErrorCode(statusCode), "initial URL is not an HTML page")
 	}
 }

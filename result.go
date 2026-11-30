@@ -14,7 +14,7 @@ import (
 // Broken links have broken=true; visited links emitted under -log-all have
 // broken=false and no error message.
 type BrokenLink struct {
-	linkType   LinkType  // category of the resource pointed to.
+	mimeType   string    // MIME type of the response, or "unknown" when no response was received.
 	statusCode ErrorCode // HTTP status code, or an internal error code (1001-1003) when no response was received.
 	sourcePage string    // page the link was found on.
 	linkName   string    // visible text, or alt/title attribute, of the link.
@@ -52,7 +52,7 @@ func newResultWriter(filename string) (*resultWriter, error) {
 	w := csv.NewWriter(file)
 	w.Comma = csvSeparator
 
-	err = w.Write([]string{"Link Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message"})
+	err = w.Write([]string{"MIME Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message"})
 	if err != nil {
 		file.Close()
 		return nil, fmt.Errorf("failed to write CSV header: %w", err)
@@ -78,7 +78,7 @@ func (rw *resultWriter) writeBrokenLink(bl BrokenLink) {
 	// Fields sourced from crawled HTML are attacker-controlled; escape
 	// spreadsheet-formula cells to prevent CSV formula injection.
 	fields := []string{
-		bl.linkType.String(),
+		sanitizeCSVCell(bl.mimeType),
 		sanitizeCSVCell(bl.sourcePage),
 		sanitizeCSVCell(bl.linkName),
 		sanitizeCSVCell(bl.selector),

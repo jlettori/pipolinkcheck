@@ -205,7 +205,7 @@ func TestExtractLinksAnchorNameFromContent(t *testing.T) {
 	for {
 		select {
 		case l := <-c.linkCh:
-			if l.Type == LinkTypeHyperlink {
+			if l.Follow {
 				names[l.URL] = l.LinkName
 			}
 		default:
@@ -394,8 +394,8 @@ func TestExtractLinkWithSource(t *testing.T) {
 	if l.URL != "https://example.com/video.mp4" {
 		t.Errorf("URL = %q; want %q", l.URL, "https://example.com/video.mp4")
 	}
-	if l.Type != LinkTypeVideo {
-		t.Errorf("Type = %v; want LinkTypeVideo", l.Type)
+	if l.Follow {
+		t.Errorf("Follow = true for a video asset; want false")
 	}
 	if l.LinkName != "My Video" {
 		t.Errorf("LinkName = %q; want %q", l.LinkName, "My Video")
@@ -519,7 +519,7 @@ UTPF</a>
 	for {
 		select {
 		case l := <-c.linkCh:
-			if l.Type == LinkTypeHyperlink {
+			if l.Follow {
 				names[l.URL] = l.LinkName
 			}
 		default:

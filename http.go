@@ -93,7 +93,7 @@ func (c *Crawler) do(link Link, method string) *http.Response {
 		// abort cancels in-flight requests instead of waiting out the timeout.
 		req, reqErr := http.NewRequestWithContext(c.requestContext(), method, link.URL, nil)
 		if reqErr != nil {
-			c.reportError(link, errCodeRequestConstruction, reqErr.Error())
+			c.reportError(link, "", errCodeRequestConstruction, reqErr.Error())
 
 			return nil
 		}
@@ -126,7 +126,7 @@ func (c *Crawler) do(link Link, method string) *http.Response {
 		}
 	}
 
-	c.reportError(link, errCodeRequestFailed, err.Error())
+	c.reportError(link, "", errCodeRequestFailed, err.Error())
 
 	return nil
 }

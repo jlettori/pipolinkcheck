@@ -24,10 +24,10 @@ func TestStatsPrintWithErrors(t *testing.T) {
 	st := NewStats()
 	st.RecordMime("text/html")
 	st.RecordMime("text/html")
-	st.RecordLink(LinkTypeHyperlink)
-	st.RecordLink(LinkTypeImage)
-	st.RecordError(LinkTypeHyperlink, ErrorCode(http.StatusNotFound))
-	st.RecordError(LinkTypeImage, ErrorCode(errCodeRequestFailed))
+	st.RecordLink()
+	st.RecordLink()
+	st.RecordError("text/html", ErrorCode(http.StatusNotFound))
+	st.RecordError("image/png", ErrorCode(errCodeRequestFailed))
 
 	var buf bytes.Buffer
 	st.Print(&buf)
@@ -36,8 +36,7 @@ func TestStatsPrintWithErrors(t *testing.T) {
 	for _, want := range []string{
 		"CRAWL STATISTICS",
 		"text/html",
-		"hyperlink",
-		"image",
+		"image/png",
 		"404",
 		"Not Found",
 		"Total errors:",

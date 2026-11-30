@@ -385,7 +385,7 @@ A semicolon-delimited (`;`) CSV with the following columns:
 
 | Column | Description |
 |--------|-------------|
-| `Link Type` | `hyperlink`, `image`, `css`, `script`, or `video` |
+| `MIME Type` | Response `Content-Type` (e.g. `text/html`, `image/png`), or `unknown` when no response was received |
 | `Source Page` | The page the broken link was discovered on |
 | `Link Name` | Visible link text (hyperlinks) / alt or title attribute |
 | `Selector` | A CSS-like path locating the element on the page (e.g. `main#contents > section.block > p > a`). Everything before `<body>` is omitted; class lists are capped at three classes per element; the full element depth is preserved |
@@ -405,10 +405,10 @@ before any HTTP response is received:
 Example report:
 
 ```csv
-Link Type;Source Page;Link Name;Selector;Link;Status Code;Error message
-hyperlink;https://www.example.com/;;main#contents > section.block > p > a;https://www.example.com/old-page.html;404;Not Found
-image;https://www.example.com/;banner;header > div.logo > img;https://www.example.com/img/banner.png;500;Internal Server Error
-hyperlink;https://www.example.com/contact;read more;footer > ul.footer-links > li > a;https://www.example.com/privacy;404;Not Found
+MIME Type;Source Page;Link Name;Selector;Link;Status Code;Error message
+text/html;https://www.example.com/;;main#contents > section.block > p > a;https://www.example.com/old-page.html;404;Not Found
+image/png;https://www.example.com/;banner;header > div.logo > img;https://www.example.com/img/banner.png;500;Internal Server Error
+text/html;https://www.example.com/contact;read more;footer > ul.footer-links > li > a;https://www.example.com/privacy;404;Not Found
 ```
 
 The file is written with a UTF-8 BOM so it opens correctly in Excel/LibreOffice.
@@ -416,8 +416,8 @@ Cells are escaped to prevent spreadsheet formula injection.
 
 ### 2. Stats log (`<output>.log`)
 
-A human-readable crawl summary: visited resources by MIME type, links enqueued
-by type, and a breakdown of broken links by type and HTTP status code.
+A human-readable crawl summary: visited resources by MIME type, links enqueued,
+and a breakdown of broken links by MIME type and HTTP status code.
 `-log-all` does not modify this file.
 
 ## Development

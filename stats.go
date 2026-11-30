@@ -12,17 +12,12 @@ import (
 
 const statsRule = "============================================================"
 
-// linkTypes is the complete set of LinkType values in declaration order. The
-// stats output iterates it wherever the whole enum must be covered, so adding a
-// new link type only requires extending this list.
-var linkTypes = []LinkType{LinkTypeHyperlink, LinkTypeImage, LinkTypeCSS, LinkTypeScript, LinkTypeVideo}
-
 // Stats holds cumulative counters for the entire crawl.
 type Stats struct {
 	mu              sync.Mutex          // guards all the counters below against concurrent access.
 	resourcesByMime map[string]int64    // visited resources per MIME type.
-	linksByType     map[LinkType]int64  // enqueued links per link type.
-	errorsByType    map[LinkType]int64  // broken links per link type.
+	linksEnqueued   int64               // total number of links enqueued.
+	errorsByMime    map[string]int64    // broken links per response MIME type.
 	errorsByStatus  map[ErrorCode]int64 // broken links per HTTP status code.
 	totalErrors     int64               // total number of broken links found.
 }
@@ -31,35 +26,42 @@ type Stats struct {
 func NewStats() *Stats {
 	return &Stats{
 		resourcesByMime: make(map[string]int64),
-		linksByType:     make(map[LinkType]int64),
-		errorsByType:    make(map[LinkType]int64),
+		errorsByMime:    make(map[string]int64),
 		errorsByStatus:  make(map[ErrorCode]int64),
 	}
 }
 
+// normalizeMime maps a missing response MIME type to a stable label.
+func normalizeMime(mime string) string {
+	if mime == "" {
+		return "unknown"
+	}
+	return mime
+}
+
 // RecordMime increments the counter for the given MIME type (a visited resource).
 func (st *Stats) RecordMime(mime string) {
-	if mime == "" {
-		mime = "unknown"
-	}
+	mime = normalizeMime(mime)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.resourcesByMime[mime]++
 }
 
-// RecordLink increments the count of enqueued links of the given type.
-func (st *Stats) RecordLink(linkType LinkType) {
+// RecordLink increments the total count of enqueued links.
+func (st *Stats) RecordLink() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.linksByType[linkType]++
+	st.linksEnqueued++
 }
 
-// RecordError increments the total error count, and tracks by link type and status code.
-func (st *Stats) RecordError(linkType LinkType, statusCode ErrorCode) {
+// RecordError increments the total error count, and tracks it by response MIME
+// type and status code.
+func (st *Stats) RecordError(mime string, statusCode ErrorCode) {
+	mime = normalizeMime(mime)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.totalErrors++
-	st.errorsByType[linkType]++
+	st.errorsByMime[mime]++
 	st.errorsByStatus[statusCode]++
 }
 
@@ -67,8 +69,8 @@ func (st *Stats) RecordError(linkType LinkType, statusCode ErrorCode) {
 func (st *Stats) Print(w io.Writer) {
 	st.mu.Lock()
 	resources := maps.Clone(st.resourcesByMime)
-	links := maps.Clone(st.linksByType)
-	errorsByType := maps.Clone(st.errorsByType)
+	linksEnqueued := st.linksEnqueued
+	errorsByMime := maps.Clone(st.errorsByMime)
 	errorsByStatus := maps.Clone(st.errorsByStatus)
 	totalErrors := st.totalErrors
 	st.mu.Unlock()
@@ -79,8 +81,8 @@ func (st *Stats) Print(w io.Writer) {
 	fmt.Fprintln(w, statsRule)
 
 	printResourcesByMime(w, resources)
-	printLinksByType(w, links)
-	printErrors(w, errorsByType, errorsByStatus, totalErrors)
+	printLinksEnqueued(w, linksEnqueued)
+	printErrors(w, errorsByMime, errorsByStatus, totalErrors)
 
 	fmt.Fprintln(w, statsRule)
 }
@@ -92,45 +94,23 @@ func printResourcesByMime(w io.Writer, resources map[string]int64) {
 	fmt.Fprintf(w, "  %-*s %8d\n", labelWidth(width, "Total visited:"), "Total visited:", total)
 }
 
-// printLinksByType prints the number of enqueued links per link type.
-func printLinksByType(w io.Writer, links map[LinkType]int64) {
-	fmt.Fprintln(w, "\nLinks enqueued by type")
-	printLinkTypeCounts(w, links, "Total links:")
+// printLinksEnqueued prints the total number of enqueued links.
+func printLinksEnqueued(w io.Writer, linksEnqueued int64) {
+	fmt.Fprintln(w, "\nLinks enqueued")
+	width := labelWidth(0, "Total links:")
+	fmt.Fprintf(w, "  %-*s %8d\n", width, "Total links:", linksEnqueued)
 }
 
-// printLinkTypeCounts prints each non-zero count in counts as a row aligned to
-// the widest label, followed by the totalLabel row. It returns the column width
-// used.
-func printLinkTypeCounts(w io.Writer, counts map[LinkType]int64, totalLabel string) int {
-	width := 0
-	for _, lt := range linkTypes {
-		if counts[lt] != 0 {
-			width = labelWidth(width, lt.String())
-		}
-	}
-	width = labelWidth(width, totalLabel)
-
-	total := int64(0)
-	for _, lt := range linkTypes {
-		if n := counts[lt]; n != 0 {
-			total += n
-			fmt.Fprintf(w, "  %-*s %8d\n", width, lt.String(), n)
-		}
-	}
-	fmt.Fprintf(w, "  %-*s %8d\n", width, totalLabel, total)
-
-	return width
-}
-
-// printErrors prints the breakdown of broken links by type and by status code.
-func printErrors(w io.Writer, errorsByType map[LinkType]int64, errorsByStatus map[ErrorCode]int64, totalErrors int64) {
+// printErrors prints the breakdown of broken links by MIME type and by status code.
+func printErrors(w io.Writer, errorsByMime map[string]int64, errorsByStatus map[ErrorCode]int64, totalErrors int64) {
 	if totalErrors == 0 {
 		fmt.Fprintln(w, "\n0 broken link found.")
 		return
 	}
 
-	fmt.Fprintln(w, "\nErrors by link type")
-	width := printLinkTypeCounts(w, errorsByType, "Total errors:")
+	fmt.Fprintln(w, "\nErrors by MIME type")
+	_, width := printSortedCounts(w, errorsByMime)
+	width = labelWidth(width, "Total errors:")
 
 	fmt.Fprintln(w, "\nErrors by status code")
 	printErrorsByStatus(w, errorsByStatus)
@@ -171,9 +151,7 @@ func printErrorsByStatus(w io.Writer, errorsByStatus map[ErrorCode]int64) {
 }
 
 // printSortedCounts prints each non-zero counter of m sorted by its typed key K
-// and returns the total count and the width of the widest key. Callers pass
-// K = string for MIME types, so keys are compared directly without string
-// formatting.
+// and returns the total count and the width of the widest key.
 func printSortedCounts[K cmp.Ordered](w io.Writer, m map[K]int64) (int64, int) {
 	keys := make([]K, 0, len(m))
 	for k := range m {

@@ -128,7 +128,7 @@ func (p *HTMLPage) ExtractLinks() {
 				skipDepth++
 			}
 
-			if pending != nil && pending.Type == LinkTypeHyperlink && token.Data == "a" {
+			if pending != nil && pending.Follow && token.Data == "a" {
 				continue
 			}
 
@@ -140,7 +140,7 @@ func (p *HTMLPage) ExtractLinks() {
 				continue
 			}
 
-			if l.Type == LinkTypeHyperlink && l.LinkName == "" {
+			if l.Follow && l.LinkName == "" {
 				pending = l
 				pendingText.Reset()
 				continue
@@ -204,7 +204,7 @@ func (p *HTMLPage) extractLink(token html.Token, ancestors []elemSelector) *Link
 
 	return &Link{
 		URL:        resolvedURL,
-		Type:       info.linkType,
+		Follow:     token.Data == "a",
 		SourcePage: p.baseURL.String(),
 		LinkName:   name,
 		Selector:   buildSelector(ancestors, selectorFromToken(token)),
