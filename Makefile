@@ -14,7 +14,7 @@ coverage:test
 	xdg-open coverage.html
 
 build:
-	go build .
+	go build ./...
 
 clean:
 	rm -f pipolinkcheck pipolinkcheck.exe coverage.html coverage.out
