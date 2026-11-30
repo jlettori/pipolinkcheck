@@ -111,7 +111,10 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool, tab
 	r.tabs <- r.primary
 
 	for range tabs - 1 {
-		ctx, cancel := chromedp.NewContext(primaryCtx)
+		// By default chromedp gives each new context its own window. Opening
+		// the extra contexts as tabs in the existing window matches what
+		// -render-tabs promises and keeps headed mode to a single window.
+		ctx, cancel := chromedp.NewContext(primaryCtx, chromedp.WithNewWindow(false))
 		tab := &browserTab{ctx: ctx, cancel: cancel}
 		r.extra = append(r.extra, tab)
 		r.tabs <- tab

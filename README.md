@@ -359,7 +359,8 @@ Pages are rendered in several tabs at once: `-render-tabs` controls how many
 pipolinkcheck -base https://intranet.example -render -render-tabs 4
 ```
 
-All tabs share the same browser profile and login session.
+All tabs open in the same Chrome window and share the same browser profile and
+login session.
 
 ### A full example combining options
 
