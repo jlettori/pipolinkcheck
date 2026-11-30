@@ -41,7 +41,7 @@ func main() {
 	defer stop()
 
 	if cfg.Login {
-		renderer, err := newBrowserRenderer(ctx, cfg.ChromeProfile, true)
+		renderer, err := newBrowserRenderer(ctx, cfg.ChromeProfile, true, 1)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "failed to start Chrome: %v\n", err)
 			os.Exit(1)
@@ -64,15 +64,11 @@ func main() {
 	crawler := NewCrawler(ctx, cfg, resultW)
 
 	// A headed renderer is interactive: give the user time to complete a
-	// SAML/SSO login before the crawl starts. Without this pause the crawl
-	// races the login, finishes on the identity provider's page, and closes
-	// the browser before the session can be captured.
+	// SAML/SSO login before the crawl starts. The wait ends automatically once
+	// Chrome lands back inside the crawl scope; pressing Enter still starts the
+	// crawl by hand when completion cannot be detected.
 	if cfg.Render && cfg.Headed && crawler.browser != nil {
-		if _, err := crawler.browser.Fetch(cfg.BaseURL, true); err != nil {
-			fmt.Fprintf(os.Stderr, "failed to open base URL: %v\n", err)
-		}
-		fmt.Fprintln(os.Stderr, "Log in if needed, then press Enter to start the crawl.")
-		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		waitForLogin(ctx, crawler, cfg)
 	}
 
 	runErr := crawler.Run()
@@ -83,5 +79,31 @@ func main() {
 	if runErr != nil {
 		fmt.Fprintf(os.Stderr, "crawl aborted: %v\n", runErr)
 		os.Exit(abortExitCode)
+	}
+}
+
+// waitForLogin opens the base URL in the headed browser and returns as soon as
+// the authentication flow lands back inside the crawl scope, so the crawl
+// starts immediately after a SAML/SSO login. Pressing Enter remains a manual
+// override for sites where completion cannot be detected.
+func waitForLogin(ctx context.Context, crawler *Crawler, cfg *Config) {
+	loginCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	go func() {
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		cancel()
+	}()
+
+	fmt.Fprintln(os.Stderr, "Log in if needed. The crawl starts automatically once authentication completes (or press Enter to start now).")
+	switch err := crawler.browser.WaitForLogin(loginCtx, cfg.BaseURL, crawler.isAllowed); {
+	case err == nil:
+		fmt.Fprintln(os.Stderr, "Login detected, starting crawl.")
+	case ctx.Err() != nil:
+		// The crawl was interrupted; Run reports the cancellation.
+	case errors.Is(err, context.Canceled):
+		fmt.Fprintln(os.Stderr, "Starting crawl.")
+	default:
+		fmt.Fprintf(os.Stderr, "login detection stopped: %v; starting crawl anyway.\n", err)
 	}
 }

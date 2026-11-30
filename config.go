@@ -33,6 +33,8 @@ const (
 	minWorkers        = 2                                                // minWorkers is the minimum number of crawl worker goroutines.
 	maxWorkers        = 16                                               // maxWorkers is the maximum number of crawl worker goroutines.
 	inFlightPerWorker = 4                                                // inFlightPerWorker bounds how many links each worker may process concurrently.
+	defaultRenderTabs = 2                                                // defaultRenderTabs is the default number of Chrome tabs rendering pages concurrently.
+	maxRenderTabs     = 16                                               // maxRenderTabs is the maximum number of Chrome tabs rendering pages concurrently.
 	minReqsPerSecond  = 2                                                // minReqsPerSecond is the lowest permitted requests-per-second rate.
 	maxReqsPerSecond  = 20                                               // maxReqsPerSecond is the highest permitted requests-per-second rate.
 	defaultMaxLinks   = 100000                                           // defaultMaxLinks bounds the number of unique links crawled.
@@ -71,6 +73,7 @@ type Config struct {
 	InsecureTLS   bool   // skips TLS certificate verification.
 	NoExternal    bool   // skips checking links outside the allowed prefixes.
 	Render        bool   // renders pages with Chrome before extracting links.
+	RenderTabs    int    // number of Chrome tabs rendering pages concurrently.
 	ChromeProfile string // Chrome user data directory (persistent login).
 	Headed        bool   // show Chrome window (for manual login).
 	Login         bool   // open Chrome for manual login, then exit.
@@ -121,6 +124,7 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs.BoolVar(&cfg.InsecureTLS, "insecure-tls", false, "skips TLS certificate verification (not recommended)")
 	fs.BoolVar(&cfg.NoExternal, "no-external", false, "skips checking links outside the allowed prefixes")
 	fs.BoolVar(&cfg.Render, "render", false, "render pages with Chrome before extracting links (for JavaScript-generated pages)")
+	fs.IntVar(&cfg.RenderTabs, "render-tabs", defaultRenderTabs, "Number of Chrome tabs used concurrently with -render (0 for default 2)")
 	fs.StringVar(&cfg.ChromeProfile, "chrome-profile", "", "Chrome user data directory for persistent cookies/login")
 	fs.BoolVar(&cfg.Headed, "headed", false, "show Chrome window (use for manual SAML/login)")
 	fs.BoolVar(&cfg.Login, "login", false, "open Chrome to the base URL for manual login, then exit")
@@ -166,6 +170,11 @@ func NewConfigWithOptions(cfg *Config) (*Config, error) {
 		n = cfg.Workers
 	}
 	cfg.Workers = max(minWorkers, min(maxWorkers, n))
+
+	if cfg.RenderTabs <= 0 {
+		cfg.RenderTabs = defaultRenderTabs
+	}
+	cfg.RenderTabs = min(maxRenderTabs, cfg.RenderTabs)
 
 	if cfg.MaxLinks <= 0 {
 		cfg.MaxLinks = defaultMaxLinks

@@ -150,6 +150,7 @@ Options:
   -insecure-tls           skips TLS certificate verification (not recommended)
   -no-external            skips checking links outside the allowed prefixes
   -render                 render pages with Chrome before extracting links
+  -render-tabs <n>        Number of Chrome tabs used concurrently with -render (default 2)
   -chrome-profile <dir>   Chrome user data directory for persistent cookies/login
   -headed                 show the Chrome window (use for manual SAML/login)
   -login                  open Chrome to the base URL for manual login, then exit
@@ -172,6 +173,7 @@ Options:
 | `-insecure-tls` | `false` | Skip TLS certificate verification (only for self-signed sites; not recommended) |
 | `-no-external` | `false` | Skip checking links outside the allowed prefixes |
 | `-render` | `false` | Render pages with Chrome before extracting links (for JavaScript-generated pages) |
+| `-render-tabs` | `2` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 2) |
 | `-chrome-profile` | *auto-detected* | Chrome user data directory used to persist cookies/login |
 | `-headed` | `false` | Show the Chrome window (use for manual SAML/login) |
 | `-login` | `false` | Open Chrome at the base URL for manual login, then exit |
@@ -342,11 +344,22 @@ cookies, localStorage and IndexedDB are flushed to the profile. Note that
 runs.
 
 Add `-headed` to watch the crawl in a visible Chrome window. In headed mode the
-tool opens the base URL and waits for Enter before crawling, so you can complete
-a login before the crawl starts (otherwise the crawl can finish on the identity
-provider's page and close the browser before the session is captured). Rendering
-is slower than plain HTTP crawling because each page waits for JavaScript to
-settle.
+tool opens the base URL and waits for a SAML/SSO login to complete. It detects
+the end of the flow automatically: as soon as Chrome lands back on an allowed
+URL (and the page has finished loading), the crawl starts without any further
+input. Press Enter to start the crawl immediately if detection cannot complete
+(for example when the post-login page is outside the allowed prefixes).
+Rendering is slower than plain HTTP crawling because each page waits for
+JavaScript to settle.
+
+Pages are rendered in several tabs at once: `-render-tabs` controls how many
+(default 2). Raise it to speed up rendering at the cost of more CPU and memory:
+
+```bash
+pipolinkcheck -base https://intranet.example -render -render-tabs 4
+```
+
+All tabs share the same browser profile and login session.
 
 ### A full example combining options
 

@@ -27,27 +27,50 @@ const (
 	cookieSaveInterval = 15 * time.Second
 	// shutdownTimeout bounds the graceful browser shutdown before it is forced.
 	shutdownTimeout = 10 * time.Second
+	// loginPollInterval is how often WaitForLogin checks the active page.
+	loginPollInterval = 500 * time.Millisecond
+	// loginSettleDelay is how long the page must stay in scope, fully loaded,
+	// before the login is considered complete. It keeps an intermediate
+	// redirect within the site from starting the crawl too early.
+	loginSettleDelay = time.Second
 )
 
-// browserRenderer drives a Chrome/Chromium instance for pages that need
-// JavaScript rendering or authenticated (SAML) sessions. A single browser
-// context is reused; Fetch serialises navigations with a mutex because a
-// chromedp context is not safe for concurrent Run calls.
-type browserRenderer struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	alloc    context.CancelFunc
-	profile  string    // user data dir, or empty for a throwaway profile.
-	lastSave time.Time // when session cookies were last persisted.
-	mu       sync.Mutex
-	wait     time.Duration
+// browserTab is one Chrome tab. Each tab has its own chromedp context: a
+// context is not safe for concurrent Run calls, but contexts sharing a browser
+// run in separate tabs and can be used in parallel. The tab pool guarantees a
+// tab is borrowed by at most one Fetch at a time.
+type browserTab struct {
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
-// newBrowserRenderer starts Chrome with an optional persistent user data dir.
-// headed=true keeps a visible window so a user can complete a manual login.
-func newBrowserRenderer(parent context.Context, profile string, headed bool) (*browserRenderer, error) {
+// browserRenderer drives a Chrome/Chromium instance for pages that need
+// JavaScript rendering or authenticated (SAML) sessions. Navigations run in a
+// pool of tabs so several pages can render concurrently, while all tabs share
+// the same browser process, profile, and login session.
+type browserRenderer struct {
+	tabs      chan *browserTab // idle tabs; Fetch borrows one and returns it when done.
+	primary   *browserTab      // tab that owns the browser process.
+	extra     []*browserTab    // additional tabs, cancelled individually on shutdown.
+	alloc     context.CancelFunc
+	profile   string        // user data dir, or empty for a throwaway profile.
+	saveMu    sync.Mutex    // serialises cookie persistence and guards lastSave.
+	lastSave  time.Time     // when session cookies were last persisted.
+	done      chan struct{} // closed by Close to unblock waiting Fetch calls.
+	closeOnce sync.Once
+	wait      time.Duration
+}
+
+// newBrowserRenderer starts Chrome with an optional persistent user data dir
+// and a pool of tabs for concurrent navigations. headed=true keeps a visible
+// window so a user can complete a manual login. tabs is clamped to at least one
+// and defaults to defaultRenderTabs when non-positive.
+func newBrowserRenderer(parent context.Context, profile string, headed bool, tabs int) (*browserRenderer, error) {
 	if parent == nil {
 		parent = context.Background()
+	}
+	if tabs < 1 {
+		tabs = defaultRenderTabs
 	}
 
 	// Reusing a real user profile requires the browser not to be running, so
@@ -67,21 +90,34 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool) (*b
 	opts = append(opts, chromedp.Flag("disable-gpu", true))
 
 	allocCtx, allocCancel := chromedp.NewExecAllocator(parent, opts...)
-	taskCtx, taskCancel := chromedp.NewContext(allocCtx)
+	primaryCtx, primaryCancel := chromedp.NewContext(allocCtx)
 
-	if _, err := chromedp.Run(taskCtx, chromedp.Navigate("about:blank")); err != nil {
-		taskCancel()
+	// The first Run starts the browser process; child contexts created from
+	// this one afterwards open additional tabs in that same browser.
+	if _, err := chromedp.Run(primaryCtx, chromedp.Navigate("about:blank")); err != nil {
+		primaryCancel()
 		allocCancel()
 		return nil, fmt.Errorf("start chrome: %w", err)
 	}
 
-	return &browserRenderer{
-		ctx:     taskCtx,
-		cancel:  taskCancel,
+	r := &browserRenderer{
+		tabs:    make(chan *browserTab, tabs),
+		primary: &browserTab{ctx: primaryCtx, cancel: primaryCancel},
 		alloc:   allocCancel,
 		profile: profile,
+		done:    make(chan struct{}),
 		wait:    1500 * time.Millisecond,
-	}, nil
+	}
+	r.tabs <- r.primary
+
+	for range tabs - 1 {
+		ctx, cancel := chromedp.NewContext(primaryCtx)
+		tab := &browserTab{ctx: ctx, cancel: cancel}
+		r.extra = append(r.extra, tab)
+		r.tabs <- tab
+	}
+
+	return r, nil
 }
 
 // Close saves the current login and shuts Chrome down gracefully. A graceful
@@ -92,24 +128,34 @@ func (r *browserRenderer) Close() {
 		return
 	}
 
-	r.mu.Lock()
-	r.saveSessionCookies(r.ctx)
-	r.mu.Unlock()
+	r.closeOnce.Do(func() {
+		close(r.done)
 
-	ctx, cancel := context.WithTimeout(r.ctx, shutdownTimeout)
-	defer cancel()
-	if err := chromedp.Cancel(ctx); err != nil {
-		log.Printf("chrome shutdown: %v", err)
-	}
-	r.cancel()
-	r.alloc()
+		r.saveMu.Lock()
+		r.saveSessionCookies(r.primary.ctx)
+		r.saveMu.Unlock()
+
+		// Close the extra tabs before the primary one: cancelling the primary
+		// context tears down the browser they rely on.
+		for _, tab := range r.extra {
+			tab.cancel()
+		}
+
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.primary.ctx), shutdownTimeout)
+		defer cancel()
+		if err := chromedp.Cancel(ctx); err != nil {
+			log.Printf("chrome shutdown: %v", err)
+		}
+		r.primary.cancel()
+		r.alloc()
+	})
 }
 
 // saveSessionCookies rewrites session cookies with a future expiry so they
 // survive the browser being closed. Other storage (localStorage, IndexedDB,
 // Cache Storage) is already written to the profile by Chrome; session cookies
 // are the only auth state Chrome normally drops on exit. Persistent cookies and
-// opaque partitioned cookies are left untouched. The caller must hold r.mu.
+// opaque partitioned cookies are left untouched. The caller must hold r.saveMu.
 func (r *browserRenderer) saveSessionCookies(ctx context.Context) {
 	if r.profile == "" {
 		return
@@ -136,13 +182,20 @@ func (r *browserRenderer) saveSessionCookies(ctx context.Context) {
 
 // maybeSaveSessionCookies persists the login at most once per
 // cookieSaveInterval. It is called while a crawl is running so an interrupted
-// run still keeps the session. The caller must hold r.mu.
-func (r *browserRenderer) maybeSaveSessionCookies() {
-	if r.profile == "" || time.Since(r.lastSave) < cookieSaveInterval {
+// run still keeps the session.
+func (r *browserRenderer) maybeSaveSessionCookies(ctx context.Context) {
+	if r.profile == "" {
+		return
+	}
+
+	r.saveMu.Lock()
+	defer r.saveMu.Unlock()
+
+	if time.Since(r.lastSave) < cookieSaveInterval {
 		return
 	}
 	r.lastSave = time.Now()
-	r.saveSessionCookies(r.ctx)
+	r.saveSessionCookies(ctx)
 }
 
 // persistentCookieParams converts session cookies into cookie parameters that
@@ -180,20 +233,121 @@ type fetchResult struct {
 	body        string
 }
 
-// Fetch navigates Chrome to targetURL and returns the final HTTP status,
-// content type, and (for HTML pages) the rendered document. The status is never
-// zero: it falls back to 200 when Chrome does not report one. When wantHTML is
-// false the body is left empty to save work for asset checks.
+// borrowTab returns an idle tab, blocking until one is available. It fails when
+// the renderer is closed or ctx is cancelled.
+func (r *browserRenderer) borrowTab(ctx context.Context) (*browserTab, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	select {
+	case tab := <-r.tabs:
+		return tab, nil
+	case <-r.done:
+		return nil, fmt.Errorf("chrome renderer is closed")
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// releaseTab returns a borrowed tab to the pool. The channel has capacity for
+// every tab, so this never blocks.
+func (r *browserRenderer) releaseTab(tab *browserTab) {
+	r.tabs <- tab
+}
+
+// pageState is the subset of document state used to detect a completed login.
+type pageState struct {
+	URL   string `json:"url"`
+	Ready string `json:"ready"`
+}
+
+// currentPageState reports the tab's top-level URL and document.readyState.
+func currentPageState(ctx context.Context) (pageState, error) {
+	return chromedp.Run(ctx, chromedp.Evaluate[pageState](
+		`({url: location.href, ready: document.readyState})`))
+}
+
+// WaitForLogin navigates to targetURL and blocks until the page has returned to
+// the crawl scope (inScope) and stayed there long enough to consider the SAML /
+// SSO flow complete. It keeps the same tab for the whole wait so it observes
+// the identity provider's redirects. An already-authenticated session returns
+// almost immediately. Cancelling ctx (for example when the user presses Enter)
+// stops the wait and returns ctx.Err().
+func (r *browserRenderer) WaitForLogin(ctx context.Context, targetURL string, inScope func(string) bool) error {
+	if r == nil {
+		return fmt.Errorf("chrome renderer not available")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if inScope == nil {
+		return fmt.Errorf("login scope predicate is nil")
+	}
+
+	tab, err := r.borrowTab(ctx)
+	if err != nil {
+		return err
+	}
+	defer r.releaseTab(tab)
+
+	if _, err := chromedp.Run(tab.ctx, chromedp.NavigateResponse(targetURL)); err != nil {
+		return fmt.Errorf("chrome navigate %s: %w", targetURL, err)
+	}
+
+	ticker := time.NewTicker(loginPollInterval)
+	defer ticker.Stop()
+
+	var (
+		stableURL   string
+		stableSince time.Time
+	)
+	for {
+		// Evaluation can fail transiently while a redirect replaces the
+		// execution context, so errors simply defer the decision to the next
+		// poll instead of aborting the wait.
+		state, err := currentPageState(tab.ctx)
+		inScopeNow := err == nil && inScope(state.URL) && state.Ready == "complete"
+
+		if inScopeNow && state.URL == stableURL {
+			if time.Since(stableSince) >= loginSettleDelay {
+				return nil
+			}
+		} else if inScopeNow {
+			stableURL = state.URL
+			stableSince = time.Now()
+		} else {
+			stableURL = ""
+			stableSince = time.Time{}
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tab.ctx.Done():
+			return tab.ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+// Fetch borrows an idle tab, navigates it to targetURL, and returns the final
+// HTTP status, content type, and (for HTML pages) the rendered document. When
+// every tab is busy it blocks until one is returned. The status is never zero:
+// it falls back to 200 when Chrome does not report one.
 func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, error) {
 	if r == nil {
 		return fetchResult{}, fmt.Errorf("chrome renderer not available")
 	}
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	defer r.maybeSaveSessionCookies()
+	tab, err := r.borrowTab(context.Background())
+	if err != nil {
+		return fetchResult{}, err
+	}
+	defer r.releaseTab(tab)
+	defer r.maybeSaveSessionCookies(tab.ctx)
 
-	resp, err := chromedp.Run(r.ctx, chromedp.NavigateResponse(targetURL))
+	resp, err := chromedp.Run(tab.ctx, chromedp.NavigateResponse(targetURL))
 	if err != nil {
 		return fetchResult{}, fmt.Errorf("chrome navigate %s: %w", targetURL, err)
 	}
@@ -210,11 +364,11 @@ func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, e
 
 	var html string
 	if wantHTML {
-		if err := chromedp.Do(r.ctx, chromedp.WaitReady("body")); err != nil {
+		if err := chromedp.Do(tab.ctx, chromedp.WaitReady("body")); err != nil {
 			// Non-HTML resources may not have a body; ignore.
 		}
 		time.Sleep(r.wait)
-		if h, err := chromedp.Run(r.ctx, chromedp.OuterHTML("html")); err == nil {
+		if h, err := chromedp.Run(tab.ctx, chromedp.OuterHTML("html")); err == nil {
 			html = h
 		}
 	}

@@ -34,6 +34,9 @@ func TestNewConfigDefaults(t *testing.T) {
 	if cfg.Workers != wantWorkers {
 		t.Errorf("Workers = %d; want %d", cfg.Workers, wantWorkers)
 	}
+	if cfg.RenderTabs != defaultRenderTabs {
+		t.Errorf("RenderTabs = %d; want %d", cfg.RenderTabs, defaultRenderTabs)
+	}
 	if cfg.UserAgent != defaultUserAgent {
 		t.Errorf("UserAgent = %q; want %q", cfg.UserAgent, defaultUserAgent)
 	}
@@ -351,6 +354,33 @@ func TestNewConfigWithOptionsMaxLinksZeroDefaults(t *testing.T) {
 	}
 	if cfg.MaxLinks != defaultMaxLinks {
 		t.Errorf("MaxLinks = %d; want default %d", cfg.MaxLinks, defaultMaxLinks)
+	}
+}
+
+func TestNewConfigWithOptionsRenderTabs(t *testing.T) {
+	tests := []struct {
+		name string
+		tabs int
+		want int
+	}{
+		{name: "zero uses default", tabs: 0, want: defaultRenderTabs},
+		{name: "explicit value", tabs: 4, want: 4},
+		{name: "clamped to maximum", tabs: maxRenderTabs + 1, want: maxRenderTabs},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := NewConfigWithOptions(&Config{
+				BaseURL:    "https://example.com",
+				RenderTabs: tt.tabs,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.RenderTabs != tt.want {
+				t.Errorf("RenderTabs = %d; want %d", cfg.RenderTabs, tt.want)
+			}
+		})
 	}
 }
 

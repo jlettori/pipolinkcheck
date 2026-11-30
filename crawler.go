@@ -63,7 +63,7 @@ func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawle
 		procSem:     make(chan struct{}, cfg.Workers*inFlightPerWorker),
 	}
 	if cfg.Render {
-		r, err := newBrowserRenderer(ctx, cfg.ChromeProfile, cfg.Headed)
+		r, err := newBrowserRenderer(ctx, cfg.ChromeProfile, cfg.Headed, cfg.RenderTabs)
 		if err != nil {
 			log.Printf("failed to start Chrome renderer: %v", err)
 		} else {

@@ -25,6 +25,7 @@ A concurrent website crawler that discovers and reports broken links. It follows
 | `-insecure-tls` | bool | `false` | Skip TLS certificate verification |
 | `-no-external` | bool | `false` | Skip links outside allowed URL prefixes |
 | `-render` | bool | `false` | Render pages with Chrome before extracting links |
+| `-render-tabs` | int | `2` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 2) |
 | `-chrome-profile` | string | *(auto-detected)* | Chrome user data directory for persistent cookies/login |
 | `-headed` | bool | `false` | Show the Chrome window (for manual SAML/login) |
 | `-login` | bool | `false` | Open Chrome at the base URL for manual login, then exit |
@@ -87,6 +88,7 @@ type Config struct {
     InsecureTLS   bool   // skips TLS verification
     NoExternal    bool   // skips checking links outside allowed prefixes
     Render        bool   // renders pages with Chrome before extracting links
+    RenderTabs    int    // number of Chrome tabs rendering pages concurrently
     ChromeProfile string // Chrome user data directory (persistent login)
     Headed        bool   // show the Chrome window (for manual login)
     Login         bool   // open Chrome for manual login, then exit
@@ -155,11 +157,12 @@ type BrokenLink struct {
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `newBrowserRenderer` | `func newBrowserRenderer(parent context.Context, profile string, headed bool) (*browserRenderer, error)` | Starts Chrome with an optional persistent profile. |
+| `newBrowserRenderer` | `func newBrowserRenderer(parent context.Context, profile string, headed bool, tabs int) (*browserRenderer, error)` | Starts Chrome with an optional persistent profile and a pool of tabs for concurrent navigations. |
 | `(*browserRenderer).Fetch` | `func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, error)` | Navigates Chrome and returns the status, content type, and rendered HTML. |
+| `(*browserRenderer).WaitForLogin` | `func (r *browserRenderer) WaitForLogin(ctx context.Context, targetURL string, inScope func(string) bool) error` | Opens `targetURL` and blocks until the page is back in scope and settled, detecting the end of a SAML/SSO login. |
 | `(*browserRenderer).Close` | `func (r *browserRenderer) Close()` | Saves the login, then releases the browser process gracefully. |
 | `(*browserRenderer).saveSessionCookies` | `func (r *browserRenderer) saveSessionCookies(ctx context.Context)` | Re-sets session cookies with an expiry so the login survives the next run. |
-| `(*browserRenderer).maybeSaveSessionCookies` | `func (r *browserRenderer) maybeSaveSessionCookies()` | Saves session cookies at most once per `cookieSaveInterval`. |
+| `(*browserRenderer).maybeSaveSessionCookies` | `func (r *browserRenderer) maybeSaveSessionCookies(ctx context.Context)` | Saves session cookies at most once per `cookieSaveInterval`. |
 | `persistentCookieParams` | `func persistentCookieParams(cookies []*network.Cookie, expires time.Time) []*network.CookieParam` | Converts session cookies into cookie parameters that expire at `expires`. |
 
 ### Statistics
@@ -206,6 +209,10 @@ type BrokenLink struct {
 | `minWorkers` | `2` | Minimum crawl worker goroutines |
 | `maxWorkers` | `16` | Maximum crawl worker goroutines |
 | `inFlightPerWorker` | `4` | Concurrent link-processing slots per worker |
+| `defaultRenderTabs` | `2` | Default number of concurrent Chrome rendering tabs |
+| `maxRenderTabs` | `16` | Maximum number of concurrent Chrome rendering tabs |
+| `loginPollInterval` | `500ms` | How often the login wait checks the active page |
+| `loginSettleDelay` | `1s` | How long an in-scope page must stay loaded before the crawl starts |
 | `minReqsPerSecond` | `2` | Minimum requests-per-second rate |
 | `maxReqsPerSecond` | `20` | Maximum requests-per-second rate |
 | `defaultMaxLinks` | `100000` | Default bound on unique crawled links |
@@ -224,7 +231,7 @@ main()
  ├─ NewConfig()            parse CLI flags
  ├─ newResultWriter()      open CSV output file
  ├─ NewCrawler(ctx, ...)   build crawler (and Chrome renderer when -render)
- ├─ if -render -headed: open base URL, wait for Enter (manual login)
+ ├─ if -render -headed: open base URL, wait for login to land back in scope
  ├─ Crawler.Run() error
  │   ├─ spawn consumer     reads from resultCh, writes BrokenLinks
  │   ├─ spawn N workers    read from linkCh
