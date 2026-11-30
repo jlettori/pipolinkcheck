@@ -1,6 +1,6 @@
 module github.com/jlettori/pipolinkcheck
 
-go 1.27
+go 1.26.0
 
 require (
 	github.com/chromedp/cdproto v0.160.12
