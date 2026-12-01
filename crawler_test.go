@@ -820,6 +820,33 @@ func TestSafeProcessRecoversPanic(t *testing.T) {
 	}
 }
 
+// Chrome startup can fail (NewCrawler leaves browser nil in that case). Each
+// link must then be reported as a failed request instead of being dropped or
+// silently falling back to a plain HTTP check.
+func TestProcessRenderedWithoutBrowserReportsFailure(t *testing.T) {
+	c := &Crawler{
+		stats:    NewStats(),
+		resultCh: make(chan BrokenLink, 1),
+	}
+
+	c.processRendered(Link{URL: "https://example.com/", Follow: true})
+
+	select {
+	case res := <-c.resultCh:
+		if res.statusCode != errCodeRequestFailed {
+			t.Errorf("statusCode = %d; want %d", res.statusCode, errCodeRequestFailed)
+		}
+		if res.mimeType != "unknown" || !res.broken {
+			t.Errorf("unexpected result: %+v", res)
+		}
+		if !strings.Contains(res.errorMsg, "chrome renderer not available") {
+			t.Errorf("errorMsg = %q; want the renderer-unavailable message", res.errorMsg)
+		}
+	default:
+		t.Error("expected a broken-link result when Chrome is unavailable")
+	}
+}
+
 func TestProcessTooManyRequestsDecreasesRate(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -1349,6 +1376,7 @@ func TestIsAllowed(t *testing.T) {
 		{"https://example.com/", true},
 		{"https://sub.example.com/path", true},
 		{"https://other.com/", false},
+		{"://malformed", false},
 	}
 	for _, tt := range tests {
 		got := c.isAllowed(tt.url)

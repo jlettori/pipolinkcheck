@@ -1,6 +1,11 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,5 +108,49 @@ func TestPersistentCookieParamsEmpty(t *testing.T) {
 	persistentOnly := []*network.Cookie{{Name: "keep", Session: false}}
 	if got := persistentCookieParams(persistentOnly, time.Now()); len(got) != 0 {
 		t.Errorf("persistentCookieParams(persistent only) = %v; want empty", got)
+	}
+}
+
+func TestWaitForLoginReturnsWhenPageStaysInScope(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte("<html><body>logged in</body></html>"))
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	// A page that is already in scope is the common case for an existing
+	// session: the wait must settle and return nil without user input.
+	err := mustNewBrowser(t).WaitForLogin(ctx, server.URL, func(u string) bool {
+		return strings.HasPrefix(u, server.URL)
+	})
+	if err != nil {
+		t.Fatalf("WaitForLogin() = %v; want nil for an in-scope page", err)
+	}
+}
+
+func TestWaitForLoginStopsOnCancellation(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte("<html><body>identity provider</body></html>"))
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	timer := time.AfterFunc(100*time.Millisecond, cancel)
+	defer timer.Stop()
+
+	// The page never returns to scope (e.g. the user pressed Enter instead of
+	// logging in), so cancellation is the only way out of the wait.
+	err := mustNewBrowser(t).WaitForLogin(ctx, server.URL, func(string) bool { return false })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitForLogin() = %v; want context.Canceled", err)
 	}
 }
