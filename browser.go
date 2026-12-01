@@ -384,7 +384,15 @@ func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, e
 		if err := chromedp.Do(tab.ctx, chromedp.WaitReady("body")); err != nil {
 			// Non-HTML resources may not have a body; ignore.
 		}
-		time.Sleep(r.wait)
+		// Sleep for JS to settle, but wake immediately on cancellation.
+		if r.wait > 0 {
+			settle := time.NewTimer(r.wait)
+			select {
+			case <-settle.C:
+			case <-tab.ctx.Done():
+				settle.Stop()
+			}
+		}
 		if h, err := chromedp.Run(tab.ctx, chromedp.OuterHTML("html")); err == nil {
 			html = h
 		}
@@ -405,15 +413,25 @@ func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, e
 // killExistingChrome terminates running Chrome/Chromium processes so their
 // profile directory can be opened by the renderer.
 func killExistingChrome() {
+	killed := false
 	switch runtime.GOOS {
 	case "windows":
 		for _, name := range []string{"chrome.exe", "chromium.exe"} {
-			_ = exec.Command("taskkill", "/IM", name, "/F").Run()
+			if exec.Command("taskkill", "/IM", name, "/F").Run() == nil {
+				killed = true
+			}
 		}
 	default:
 		for _, name := range []string{"chrome", "chromium", "google-chrome", "google-chrome-stable", "chromium-browser"} {
-			_ = exec.Command("pkill", "-x", name).Run()
+			if exec.Command("pkill", "-x", name).Run() == nil {
+				killed = true
+			}
 		}
 	}
-	time.Sleep(1 * time.Second)
+	// Only a killed process can hold the profile lock; wait for it to exit.
+	// When nothing was killed, the profile is already free and startup can
+	// proceed immediately.
+	if killed {
+		time.Sleep(1 * time.Second)
+	}
 }

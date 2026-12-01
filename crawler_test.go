@@ -22,7 +22,14 @@ func mustNewCrawler(t *testing.T, cfg *Config) *Crawler {
 	if err != nil {
 		t.Fatalf("newResultWriter() unexpected error: %v", err)
 	}
-	return NewCrawler(t.Context(), cfg, rw)
+	// Isolate each test in a throwaway Chrome profile; never touch a real one.
+	cfg.ChromeProfile = t.TempDir()
+	c := NewCrawler(t.Context(), cfg, rw)
+	// Test pages are static; skip the JavaScript-settle wait for speed.
+	if c.browser != nil {
+		c.browser.wait = 0
+	}
+	return c
 }
 
 // mustNewBrowser starts a Chrome renderer for tests, failing on error.
@@ -32,6 +39,7 @@ func mustNewBrowser(t *testing.T) *browserRenderer {
 	if err != nil {
 		t.Fatalf("newBrowserRenderer() unexpected error: %v", err)
 	}
+	r.wait = 0
 	t.Cleanup(r.Close)
 	return r
 }
