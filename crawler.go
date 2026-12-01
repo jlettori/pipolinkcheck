@@ -41,6 +41,7 @@ type Link struct {
 	Follow     bool   // true for an <a href> page to fetch as HTML; false for an asset.
 	LinkName   string // visible text, or alt/title attribute, of the link.
 	Selector   string // CSS-like path identifying the element's location on the page.
+	Group      string // group value of the source page; empty when not configured or unmatched.
 }
 
 // NewCrawler creates a fully initialised Crawler from a Config, writing broken
@@ -131,17 +132,17 @@ func (c *Crawler) Run() error {
 		log.Printf("result writer error: %v", err)
 	}
 
-	logFile, err := os.Create(c.cfg.LogFile)
+	summaryFile, err := os.Create(c.cfg.SummaryFile)
 	if err != nil {
-		log.Printf("Failed to create stats log file: %v", err)
-		c.stats.Print(os.Stdout)
+		log.Printf("Failed to create summary CSV file: %v", err)
+		c.stats.PrintCSV(os.Stdout)
 
 		return c.requestContext().Err()
 	}
 
-	c.stats.Print(io.MultiWriter(os.Stdout, logFile))
-	if err := logFile.Close(); err != nil {
-		log.Printf("failed to close stats log file: %v", err)
+	c.stats.PrintCSV(io.MultiWriter(os.Stdout, summaryFile))
+	if err := summaryFile.Close(); err != nil {
+		log.Printf("failed to close summary CSV file: %v", err)
 	}
 
 	return c.requestContext().Err()
@@ -274,7 +275,7 @@ func (c *Crawler) enqueueLink(l Link) {
 
 	if _, loaded := c.visited.LoadOrStore(l.URL, true); !loaded {
 		c.visitedCount.Add(1)
-		c.stats.RecordLink()
+		c.stats.For(l.Group).RecordLink()
 		c.wg.Add(1)
 
 		select {
@@ -307,7 +308,7 @@ func (c *Crawler) atLinkLimit() bool {
 // received.
 func (c *Crawler) reportError(link Link, mimeType string, statusCode ErrorCode, errMsg string) {
 	mimeType = normalizeMime(mimeType)
-	c.stats.RecordError(mimeType, statusCode)
+	c.stats.For(link.Group).RecordError(mimeType, statusCode)
 
 	c.resultCh <- BrokenLink{
 		sourcePage: link.SourcePage,
@@ -317,6 +318,7 @@ func (c *Crawler) reportError(link Link, mimeType string, statusCode ErrorCode, 
 		errorMsg:   errMsg,
 		linkName:   link.LinkName,
 		selector:   link.Selector,
+		group:      link.Group,
 		broken:     true,
 	}
 }
@@ -338,6 +340,7 @@ func (c *Crawler) reportVisited(link Link, mimeType string, statusCode int) {
 		statusCode: ErrorCode(statusCode),
 		linkName:   link.LinkName,
 		selector:   link.Selector,
+		group:      link.Group,
 		broken:     false,
 	}
 }
@@ -387,7 +390,7 @@ func (c *Crawler) processRendered(link Link) {
 	}
 
 	wantHTML := link.Follow
-	res, err := c.browser.Fetch(link.URL, wantHTML)
+	res, err := c.browser.fetchWithContext(c.requestContext(), link.URL, wantHTML, c.cfg.GroupSelector, c.cfg.groupMatcher)
 	if err != nil {
 		if c.cancelled() {
 			return
@@ -396,6 +399,7 @@ func (c *Crawler) processRendered(link Link) {
 		return
 	}
 
+	link.Group = res.group
 	mimeType := c.mimeType(res.contentType)
 	statusCode := res.statusCode
 	if statusCode == http.StatusTooManyRequests {
@@ -420,7 +424,7 @@ func (c *Crawler) processRendered(link Link) {
 		return
 	}
 
-	c.stats.RecordMime(mimeType)
+	c.stats.For(link.Group).RecordMime(mimeType)
 	c.reportVisited(link, mimeType, statusCode)
 
 	if !link.Follow {
@@ -432,7 +436,7 @@ func (c *Crawler) processRendered(link Link) {
 	}
 
 	if mimeType == "text/html" {
-		page := NewHTMLPage(c, strings.NewReader(res.body), link.URL)
+		page := NewHTMLPageWithGroup(c, strings.NewReader(res.body), link.URL, link.Group)
 		page.ExtractLinks()
 	} else if link.SourcePage == "" {
 		c.reportError(link, mimeType, ErrorCode(statusCode), "initial URL is not an HTML page")

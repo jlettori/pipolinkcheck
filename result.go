@@ -21,6 +21,7 @@ type BrokenLink struct {
 	selector   string    // CSS-like path identifying the element's location on the page.
 	brokenURL  string    // URL that was checked.
 	errorMsg   string    // human-readable description of the failure (empty when not broken).
+	group      string    // page-derived group value, or "" when not configured/unmatched.
 	broken     bool      // true when the link failed validation; false for a merely visited link.
 }
 
@@ -52,7 +53,7 @@ func newResultWriter(filename string) (*resultWriter, error) {
 	w := csv.NewWriter(file)
 	w.Comma = csvSeparator
 
-	err = w.Write([]string{"MIME Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message"})
+	err = w.Write([]string{"MIME Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message", "Group"})
 	if err != nil {
 		file.Close()
 		return nil, fmt.Errorf("failed to write CSV header: %w", err)
@@ -85,6 +86,7 @@ func (rw *resultWriter) writeBrokenLink(bl BrokenLink) {
 		sanitizeCSVCell(bl.brokenURL),
 		status,
 		sanitizeCSVCell(bl.errorMsg),
+		sanitizeCSVCell(bl.group),
 	}
 
 	rw.mu.Lock()

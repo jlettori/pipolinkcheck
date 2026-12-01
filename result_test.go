@@ -119,7 +119,7 @@ func TestNewResultWriter(t *testing.T) {
 	if len(records) != 1 {
 		t.Fatalf("expected 1 header row, got %d", len(records))
 	}
-	want := []string{"MIME Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message"}
+	want := []string{"MIME Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message", "Group"}
 	for i, v := range want {
 		if records[0][i] != v {
 			t.Errorf("header[%d] = %q; want %q", i, records[0][i], v)
@@ -155,6 +155,32 @@ func TestWriteBrokenLink(t *testing.T) {
 		if records[1][i] != v {
 			t.Errorf("row[%d] = %q; want %q", i, records[1][i], v)
 		}
+	}
+}
+
+func TestWriteBrokenLinkGroup(t *testing.T) {
+	path := t.TempDir() + "/test_output.csv"
+	rw, err := newResultWriter(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rw.writeBrokenLink(BrokenLink{brokenURL: "https://example.com/a", statusCode: 404, group: "acme"})
+	rw.writeBrokenLink(BrokenLink{brokenURL: "https://example.com/b", statusCode: 404, group: "=cmd|'/C calc'!A0"})
+	rw.Close()
+
+	records, err := readCSV(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 3 {
+		t.Fatalf("expected 3 rows, got %d", len(records))
+	}
+	if got := records[1][7]; got != "acme" {
+		t.Errorf("Group = %q; want %q", got, "acme")
+	}
+	if got := records[2][7]; got != "'=cmd|'/C calc'!A0" {
+		t.Errorf("Group = %q; want formula-neutralised", got)
 	}
 }
 

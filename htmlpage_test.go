@@ -402,6 +402,40 @@ func TestExtractLinkWithSource(t *testing.T) {
 	}
 }
 
+func TestExtractLinksInheritPageGroup(t *testing.T) {
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:    "https://example.com",
+		OutputFile: t.TempDir() + "/test.csv",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mustNewCrawler(t, cfg)
+	defer c.Close()
+
+	NewHTMLPageWithGroup(c, strings.NewReader(`<a href="/page">Page</a>`), "https://example.com/", "acme").ExtractLinks()
+
+	select {
+	case l := <-c.linkCh:
+		if l.Group != "acme" {
+			t.Errorf("Group = %q; want %q", l.Group, "acme")
+		}
+	default:
+		t.Error("expected a discovered link")
+	}
+
+	// Plain NewHTMLPage has no group, so links carry the empty default.
+	NewHTMLPage(c, strings.NewReader(`<a href="/other">Other</a>`), "https://example.com/").ExtractLinks()
+	select {
+	case l := <-c.linkCh:
+		if l.Group != "" {
+			t.Errorf("Group = %q; want empty", l.Group)
+		}
+	default:
+		t.Error("expected a discovered link")
+	}
+}
+
 func TestExtractLinkMissingAttr(t *testing.T) {
 	base, _ := url.Parse("https://example.com/")
 	cfg, err := NewConfigWithOptions(&Config{

@@ -19,9 +19,11 @@ A concurrent website crawler that discovers and reports broken links. It follows
 | `-workers` | int | `0` (auto) | Worker goroutines (auto: `NumCPU - 1`, clamped to [2, 16]) |
 | `-maxlinks` | int | `1000000` | Maximum unique links to crawl |
 | `-output` | string | *(derived from URL)* | Output CSV file path |
+| `-group-selector` | string | *(empty)* | CSS selector whose text supplies the group value of each page; discovered links inherit it |
+| `-group-regex` | string | *(empty)* | Case-insensitive regex extracting the group value (first capture group, or whole match); must be used with `-group-selector` |
 | `-user-agent` | string | `Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)` | User-Agent header |
 | `-verbose` | bool | `true` | Enable detailed logging |
-| `-log-all` | bool | `false` | Log every visited link in the CSV result, not only broken ones; does not modify `.log` |
+| `-log-all` | bool | `false` | Log every visited link in the CSV result, not only broken ones; does not modify the summary CSV |
 | `-insecure-tls` | bool | `false` | Skip TLS certificate verification (Chrome `ignore-certificate-errors`) |
 | `-no-external` | bool | `false` | Skip links outside allowed URL prefixes |
 | `-render-tabs` | int | `4` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 4) |
@@ -64,7 +66,9 @@ type Config struct {
     Workers       int    // number of parallel workers (0 = auto)
     MaxLinks      int    // max unique links to crawl
     OutputFile    string // path of the output CSV file
-    LogFile       string // path of the stats log file
+    SummaryFile   string // path of the summary CSV file
+    GroupSelector string // CSS selector whose text supplies a page's group value
+    GroupRegex    string // case-insensitive regex extracting the group value
     Verbose       bool   // enables detailed logging
     LogAll        bool   // logs every visited link in the CSV result, not only broken ones
     InsecureTLS   bool   // skips TLS verification
@@ -78,6 +82,8 @@ type Config struct {
 
 `NewConfigWithOptions` validates and normalises `cfg` in place, adds defaults,
 and populates the private parsed prefix lists `allowedURL` and `excludedURL`.
+It also compiles the case-insensitive `groupMatcher` and requires
+`GroupSelector` and `GroupRegex` to be supplied together.
 
 ### `Link`
 
@@ -90,6 +96,7 @@ type Link struct {
     Follow     bool   // true for an <a href> page to fetch as HTML; false for an asset
     LinkName   string // visible text, or alt/title attribute
     Selector   string // CSS-like path identifying the element
+    Group      string // group value inherited from the source page
 }
 ```
 
@@ -107,6 +114,7 @@ type BrokenLink struct {
     selector   string    // CSS-like element path
     brokenURL  string    // URL that was checked
     errorMsg   string    // error description (empty when not broken)
+    group      string    // page-derived group value, empty when unconfigured/unmatched
     broken     bool      // true when the link failed validation
 }
 ```
@@ -135,7 +143,8 @@ type BrokenLink struct {
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `NewHTMLPage` | `func NewHTMLPage(c *Crawler, body io.Reader, sourceURL string) *HTMLPage` | Wraps a page body and its source URL for link extraction. |
+| `NewHTMLPage` | `func NewHTMLPage(c *Crawler, body io.Reader, sourceURL string) *HTMLPage` | Wraps a page body and its source URL with an empty group value. |
+| `NewHTMLPageWithGroup` | `func NewHTMLPageWithGroup(c *Crawler, body io.Reader, sourceURL, group string) *HTMLPage` | Wraps a page whose discovered links inherit `group`. |
 | `(*HTMLPage).ExtractLinks` | `func (p *HTMLPage) ExtractLinks()` | Tokenises HTML and enqueues all discovered URLs. |
 
 ### Browser Renderer (internal)
@@ -143,7 +152,9 @@ type BrokenLink struct {
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `newBrowserRenderer` | `func newBrowserRenderer(parent context.Context, profile string, headed bool, tabs int, insecureTLS bool, userAgent string, extraOpts ...chromedp.ExecAllocatorOption) (*browserRenderer, error)` | Starts Chrome with an optional persistent profile and a pool of tabs for concurrent navigations; `extraOpts` are appended to the allocator options (the test harness passes `chromedp.NoSandbox` on Linux CI). |
-| `(*browserRenderer).Fetch` | `func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, error)` | Navigates Chrome and returns the status, content type, and rendered HTML. |
+| `(*browserRenderer).Fetch` | `func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, error)` | Navigates Chrome and returns the status, content type, and rendered HTML without group extraction. |
+| `(*browserRenderer).FetchWithGroup` | `func (r *browserRenderer) FetchWithGroup(targetURL string, wantHTML bool, groupSelector string, groupMatcher *regexp.Regexp) (fetchResult, error)` | Like `Fetch`, and additionally extracts a group value from the first element matching the CSS selector using the case-insensitive regex. |
+| `groupFromText` | `func groupFromText(text string, matcher *regexp.Regexp) string` | Extracts the first capture group (or the whole match) from selector text. |
 | `(*browserRenderer).WaitForLogin` | `func (r *browserRenderer) WaitForLogin(ctx context.Context, targetURL string, inScope func(string) bool) error` | Opens `targetURL` and blocks until the page is back in scope and settled, detecting the end of a SAML/SSO login. |
 | `(*browserRenderer).Close` | `func (r *browserRenderer) Close()` | Saves the login, then releases the browser process gracefully. |
 | `(*browserRenderer).saveSessionCookies` | `func (r *browserRenderer) saveSessionCookies(ctx context.Context)` | Re-sets session cookies with an expiry so the login survives the next run. |
@@ -158,7 +169,9 @@ type BrokenLink struct {
 | `(*Stats).RecordMime` | `func (st *Stats) RecordMime(mime string)` | Increments counter for a MIME type. |
 | `(*Stats).RecordLink` | `func (st *Stats) RecordLink()` | Increments the count of enqueued links. |
 | `(*Stats).RecordError` | `func (st *Stats) RecordError(mime string, statusCode ErrorCode)` | Records a broken link by MIME type and status. |
-| `(*Stats).Print` | `func (st *Stats) Print(w io.Writer)` | Writes the crawl summary to `w`. |
+| `(*Stats).For` | `func (st *Stats) For(group string) *Stats` | Returns the counter bucket for `group`; the empty group is the root. |
+| `(*Stats).Print` | `func (st *Stats) Print(w io.Writer)` | Writes a human-readable crawl summary to `w`. |
+| `(*Stats).PrintCSV` | `func (st *Stats) PrintCSV(w io.Writer)` | Writes the summary as `Group;Section;Key;Count` rows, including an empty Group column when no grouping is configured. |
 
 ### Rate Limiter
 
@@ -174,7 +187,7 @@ type BrokenLink struct {
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `newResultWriter` | `func newResultWriter(filename string) (*resultWriter, error)` | Creates the CSV file, writes the BOM and header, and starts the periodic flush goroutine. |
+| `newResultWriter` | `func newResultWriter(filename string) (*resultWriter, error)` | Creates the CSV file, writes the BOM and header (including the always-present `Group` column), and starts the periodic flush goroutine. |
 | `(*resultWriter).writeBrokenLink` | `func (rw *resultWriter) writeBrokenLink(bl BrokenLink)` | Formats and buffers a CSV row. |
 | `(*resultWriter).Err` | `func (rw *resultWriter) Err() error` | Returns the first write/flush/close error. |
 | `(*resultWriter).Close` | `func (rw *resultWriter) Close() error` | Flushes remaining rows, closes the file. |
@@ -221,9 +234,9 @@ main()
  │   │   └─ processAndDone()
  │   │       ├─ Wait() on RateLimiter
  │   │       └─ processRendered() via Chrome
- │   │           ├─ record MIME type in Stats
+ │   │           ├─ record MIME type in Stats[group]
  │   │           ├─ if follow + text/html:
- │   │           │   ├─ NewHTMLPage()
+ │   │           │   ├─ NewHTMLPageWithGroup()
  │   │           │   └─ ExtractLinks()
  │   │           │       ├─ tokenise HTML
  │   │           │       ├─ for each <a|img|link|script|video|source>:
@@ -297,14 +310,20 @@ Every page is fetched and rendered through Chrome. `processRendered` is the only
 | Link | The URL that was checked (broken, or every visited link with `-log-all`) |
 | Status Code | HTTP status code or internal error code (1002–1003) |
 | Error message | Human-readable error description |
+| Group | Page-derived group value (empty when not configured or unmatched) |
 
-### Stats Log
+Grouping is enabled with `-group-selector` and `-group-regex`. The first matching
+element's text is evaluated with a case-insensitive regex; the first capture
+group (or the whole match when there is no capture group) becomes the group.
+Discovered links inherit the group of the page they were found on, and
+`-log-all` rows are grouped too. One CSV is produced — files are not split.
 
-- **Path:** the output CSV path with its extension replaced by `.log` (e.g. `out.csv` → `out.log`)
-- Contains:
-  - Visited resources grouped by MIME type.
-  - Total number of enqueued links.
-  - Broken links grouped by MIME type and `ErrorCode`.
+### Summary CSV
+
+- **Path:** the output CSV path with its extension replaced by `.summary.csv` (e.g. `out.csv` → `out.summary.csv`); no `.log` file is written
+- **Format:** semicolon-delimited, header `Group;Section;Key;Count`
+- **Sections:** visited resources by MIME type, links enqueued, errors by MIME type, errors by status code, total errors
+- The `Group` column is always present and empty when grouping is not configured.
 - `-log-all` does not modify this file.
 
 ---
@@ -313,7 +332,7 @@ Every page is fetched and rendered through Chrome. `processRendered` is the only
 
 | Mechanism | Location | Description |
 |-----------|----------|-------------|
-| CSV formula injection prevention | `result.go` | Cells whose first non-space character is `=`, `+`, `-`, or `@` are prefixed with a single quote. |
+| CSV formula injection prevention | `result.go`, `stats.go` | Cells whose first non-space character is `=`, `+`, `-`, or `@` are prefixed with a single quote; this covers the `Group` column in both the report and the summary. |
 | Log sanitisation | `crawler.go` | Control characters (CR, LF, bytes < 0x20) are replaced with `_`. |
 | Scope protection | `http.go` | Exact host matching prevents look-alike domain bypasses. |
 | Scheme filtering | `config.go`, `htmlpage.go` | The base URL must use `http`/`https`, and discovered links with any other scheme (`mailto:`, `javascript:`, `tel:`, etc.) are discarded. |

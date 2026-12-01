@@ -6,7 +6,9 @@ import (
 	"log"
 	"net/http"
 	"os/exec"
+	"regexp"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -36,6 +38,8 @@ const (
 	// renderSettleDelay is how long a rendered page is given for JavaScript to
 	// settle before its HTML is read for links.
 	renderSettleDelay = 1500 * time.Millisecond
+	// fetchTimeout bounds tab acquisition and all operations for one fetch.
+	fetchTimeout = 30 * time.Second
 )
 
 // browserTab is one Chrome tab. Each tab has its own chromedp context: a
@@ -129,6 +133,11 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool, tab
 		// the extra contexts as tabs in the existing window matches what
 		// -render-tabs promises and keeps headed mode to a single window.
 		ctx, cancel := chromedp.NewContext(primaryCtx, chromedp.WithNewWindow(false))
+		if _, err := chromedp.Run(ctx, chromedp.Navigate("about:blank")); err != nil {
+			cancel()
+			r.Close()
+			return nil, fmt.Errorf("start chrome tab: %w", err)
+		}
 		tab := &browserTab{ctx: ctx, cancel: cancel}
 		r.extra = append(r.extra, tab)
 		r.tabs <- tab
@@ -249,6 +258,7 @@ type fetchResult struct {
 	contentType string
 	body        string
 	finalURL    string // URL after any redirects Chrome followed.
+	group       string // group value extracted from the rendered page, or "".
 }
 
 // borrowTab returns an idle tab, blocking until one is available. It fails when
@@ -309,8 +319,15 @@ func (r *browserRenderer) WaitForLogin(ctx context.Context, targetURL string, in
 		return err
 	}
 	defer r.releaseTab(tab)
+	tabCtx, cancelTab := context.WithCancel(tab.ctx)
+	defer cancelTab()
+	stop := context.AfterFunc(ctx, cancelTab)
+	defer stop()
 
-	if _, err := chromedp.Run(tab.ctx, chromedp.NavigateResponse(targetURL)); err != nil {
+	if _, err := chromedp.Run(tabCtx, chromedp.NavigateResponse(targetURL)); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return fmt.Errorf("chrome navigate %s: %w", targetURL, err)
 	}
 
@@ -325,7 +342,7 @@ func (r *browserRenderer) WaitForLogin(ctx context.Context, targetURL string, in
 		// Evaluation can fail transiently while a redirect replaces the
 		// execution context, so errors simply defer the decision to the next
 		// poll instead of aborting the wait.
-		state, err := currentPageState(tab.ctx)
+		state, err := currentPageState(tabCtx)
 		inScopeNow := err == nil && inScope(state.URL) && state.Ready == "complete"
 
 		if inScopeNow && state.URL == stableURL {
@@ -355,19 +372,41 @@ func (r *browserRenderer) WaitForLogin(ctx context.Context, targetURL string, in
 // every tab is busy it blocks until one is returned. The status is never zero:
 // it falls back to 200 when Chrome does not report one.
 func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, error) {
+	return r.FetchWithGroup(targetURL, wantHTML, "", nil)
+}
+
+// FetchWithGroup behaves like Fetch and additionally extracts a group value
+// from the rendered page: groupSelector picks the first matching element and
+// groupMatcher extracts the value from its text. Passing no selector or no
+// matcher leaves the group empty. Both are per-call so a renderer shared by
+// concurrent crawls needs no mutable group state.
+func (r *browserRenderer) FetchWithGroup(targetURL string, wantHTML bool, groupSelector string, groupMatcher *regexp.Regexp) (fetchResult, error) {
+	return r.fetchWithContext(context.Background(), targetURL, wantHTML, groupSelector, groupMatcher)
+}
+
+func (r *browserRenderer) fetchWithContext(ctx context.Context, targetURL string, wantHTML bool, groupSelector string, groupMatcher *regexp.Regexp) (fetchResult, error) {
 	if r == nil {
 		return fetchResult{}, fmt.Errorf("chrome renderer not available")
 	}
 
-	tab, err := r.borrowTab(context.Background())
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
+	tab, err := r.borrowTab(ctx)
 	if err != nil {
 		return fetchResult{}, err
 	}
 	defer r.releaseTab(tab)
 	defer r.maybeSaveSessionCookies(tab.ctx)
+	tabCtx, cancelTab := context.WithCancel(tab.ctx)
+	defer cancelTab()
+	stop := context.AfterFunc(ctx, cancelTab)
+	defer stop()
 
-	resp, err := chromedp.Run(tab.ctx, chromedp.NavigateResponse(targetURL))
+	resp, err := chromedp.Run(tabCtx, chromedp.NavigateResponse(targetURL))
 	if err != nil {
+		if ctx.Err() != nil {
+			return fetchResult{}, ctx.Err()
+		}
 		return fetchResult{}, fmt.Errorf("chrome navigate %s: %w", targetURL, err)
 	}
 
@@ -385,9 +424,9 @@ func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, e
 		status = http.StatusOK
 	}
 
-	var html string
+	var html, group string
 	if wantHTML {
-		if err := chromedp.Do(tab.ctx, chromedp.WaitReady("body")); err != nil {
+		if err := chromedp.Do(tabCtx, chromedp.WaitReady("body")); err != nil {
 			// Non-HTML resources may not have a body; ignore.
 		}
 		// Sleep for JS to settle, but wake immediately on cancellation.
@@ -395,13 +434,23 @@ func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, e
 			settle := time.NewTimer(r.wait)
 			select {
 			case <-settle.C:
-			case <-tab.ctx.Done():
+			case <-tabCtx.Done():
 				settle.Stop()
 			}
 		}
-		if h, err := chromedp.Run(tab.ctx, chromedp.OuterHTML("html")); err == nil {
+		// The selector is evaluated on the already-rendered page, so no extra
+		// navigation is needed and the group reflects JavaScript-generated text.
+		if groupSelector != "" && groupMatcher != nil {
+			if text, err := chromedp.Run(tabCtx, chromedp.TextContent(chromedp.CSS(groupSelector))); err == nil {
+				group = groupFromText(text, groupMatcher)
+			}
+		}
+		if h, err := chromedp.Run(tabCtx, chromedp.OuterHTML("html")); err == nil {
 			html = h
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return fetchResult{}, err
 	}
 
 	if contentType == "" && html != "" {
@@ -413,7 +462,26 @@ func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, e
 		contentType: contentType,
 		body:        html,
 		finalURL:    finalURL,
+		group:       group,
 	}, nil
+}
+
+// groupFromText extracts a group value from a selector's text using matcher.
+// The first capture group wins when present; otherwise the whole match is used.
+// No match or an empty capture leaves the group empty.
+func groupFromText(text string, matcher *regexp.Regexp) string {
+	if matcher == nil {
+		return ""
+	}
+	match := matcher.FindStringSubmatch(text)
+	if len(match) == 0 {
+		return ""
+	}
+	value := match[0]
+	if len(match) > 1 {
+		value = match[1]
+	}
+	return strings.TrimSpace(value)
 }
 
 // killExistingChrome terminates running Chrome/Chromium processes so their

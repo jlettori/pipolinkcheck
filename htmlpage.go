@@ -14,17 +14,24 @@ type HTMLPage struct {
 	c       *Crawler  // provides link enqueueing and crawl scope.
 	body    io.Reader // HTML source to tokenise.
 	baseURL *url.URL  // resolves relative URLs found in the page.
+	group   string    // group value of this page, inherited by its links.
 }
 
-// NewHTMLPage builds an HTMLPage from the given body and source URL. The base
-// URL is derived from sourceURL; links are only extractable when it parses.
+// NewHTMLPage builds an HTMLPage from the given body and source URL with an
+// empty group value. The base URL is derived from sourceURL; links are only
+// extractable when it parses.
 func NewHTMLPage(c *Crawler, body io.Reader, sourceURL string) *HTMLPage {
+	return NewHTMLPageWithGroup(c, body, sourceURL, "")
+}
+
+// NewHTMLPageWithGroup builds an HTMLPage whose discovered links inherit group.
+func NewHTMLPageWithGroup(c *Crawler, body io.Reader, sourceURL, group string) *HTMLPage {
 	baseURL, err := url.Parse(sourceURL)
 	if err != nil {
 		baseURL = nil
 	}
 
-	return &HTMLPage{c: c, body: body, baseURL: baseURL}
+	return &HTMLPage{c: c, body: body, baseURL: baseURL, group: group}
 }
 
 // elemSelector is the CSS-like fragment of a single element used to build a
@@ -206,6 +213,7 @@ func (p *HTMLPage) extractLink(token html.Token, ancestors []elemSelector) *Link
 		URL:        resolvedURL,
 		Follow:     token.Data == "a",
 		SourcePage: p.baseURL.String(),
+		Group:      p.group,
 		LinkName:   name,
 		Selector:   buildSelector(ancestors, selectorFromToken(token)),
 	}

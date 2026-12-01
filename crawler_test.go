@@ -23,18 +23,12 @@ import (
 var sharedTestBrowser *browserRenderer
 
 func TestMain(m *testing.M) {
-	profile, err := os.MkdirTemp("", "pipolinkcheck-test-profile-*")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "could not create shared Chrome profile: %v\n", err)
-		os.Exit(1)
-	}
 	// Linux CI runners disable unprivileged user namespaces, which makes
 	// Chrome's sandbox abort at startup. Tests only visit local httptest
 	// servers, so disable the sandbox here; production crawls keep it.
-	b, err := newBrowserRenderer(context.Background(), profile, false, defaultRenderTabs, false, "", chromedp.NoSandbox)
+	b, err := newBrowserRenderer(context.Background(), "", false, defaultRenderTabs, false, "", chromedp.NoSandbox)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "could not start shared Chrome: %v\n", err)
-		os.RemoveAll(profile)
 		os.Exit(1)
 	}
 	b.wait = 0 // tests use static pages; skip the JavaScript-settle wait
@@ -43,7 +37,6 @@ func TestMain(m *testing.M) {
 	code := m.Run()
 
 	b.Close()
-	os.RemoveAll(profile)
 	os.Exit(code)
 }
 
@@ -532,11 +525,70 @@ func TestRunWithLogAllWritesAllVisitedLinksToCSV(t *testing.T) {
 	}
 }
 
+func TestRunWithGroupingWritesGroupedCSVAndSummary(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/broken":
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte("<html><body>missing</body></html>"))
+		default:
+			w.Write([]byte(`<html><body><span id="client">Client ACME</span><a href="/broken">Broken</a><a href="/ok">OK</a></body></html>`))
+		}
+	}))
+	defer server.Close()
+
+	tmp := t.TempDir()
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:       server.URL + "/",
+		AllowedURLs:   server.URL,
+		MaxReqs:       1000,
+		Workers:       2,
+		UserAgent:     "test",
+		OutputFile:    tmp + "/report.csv",
+		GroupSelector: "#client",
+		GroupRegex:    `Client (\w+)`,
+		LogAll:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := mustNewCrawler(t, cfg)
+	c.Run()
+	c.Close()
+
+	records, err := readCSV(cfg.OutputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := records[0][7]; got != "Group" {
+		t.Errorf("header[7] = %q; want %q", got, "Group")
+	}
+	groups := map[string]int{}
+	for _, row := range records[1:] {
+		groups[row[7]]++
+	}
+	if groups["ACME"] == 0 {
+		t.Errorf("no rows carry group ACME: %v", groups)
+	}
+
+	summary, err := os.ReadFile(cfg.SummaryFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(summary), "ACME;Links enqueued") {
+		t.Errorf("summary CSV missing group rows:\n%s", summary)
+	}
+	if _, err := os.Stat(tmp + "/report.log"); !os.IsNotExist(err) {
+		t.Errorf("unexpected legacy .log file: %v", err)
+	}
+}
+
 func TestRunWithLogAllStreamsCSVDuringCrawl(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseCrawl := func() { releaseOnce.Do(func() { close(release) }) }
-	defer releaseCrawl()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/slow" {
@@ -547,6 +599,7 @@ func TestRunWithLogAllStreamsCSVDuringCrawl(t *testing.T) {
 		w.Write([]byte(`<a href="/ok">OK</a><a href="/slow">Slow</a>`))
 	}))
 	defer server.Close()
+	defer releaseCrawl()
 
 	outputFile := t.TempDir() + "/test_output.csv"
 	cfg, err := NewConfigWithOptions(&Config{
@@ -592,11 +645,65 @@ func TestRunWithLogAllStreamsCSVDuringCrawl(t *testing.T) {
 	}
 }
 
+func TestRunCancelsBlockedNavigation(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseRequest := func() { releaseOnce.Do(func() { close(release) }) }
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+	}))
+	defer server.Close()
+	defer releaseRequest()
+
+	cfg, err := NewConfigWithOptions(&Config{BaseURL: server.URL, AllowedURLs: server.URL, OutputFile: t.TempDir() + "/report.csv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw, err := newResultWriter(cfg.OutputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := NewCrawlerWithBrowser(ctx, cfg, rw, sharedTestBrowser)
+	defer c.Close()
+	done := make(chan error, 1)
+	go func() { done <- c.Run() }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("navigation did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Run() = %v; want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Error("crawl did not stop after cancellation")
+		releaseRequest()
+		<-done
+	}
+	quick := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("ok"))
+	}))
+	defer quick.Close()
+	if _, err := sharedTestBrowser.Fetch(quick.URL, false); err != nil {
+		t.Errorf("fetch after cancellation: %v", err)
+	}
+}
+
 func serverURL(r *http.Request) string {
 	return "http://" + r.Host
 }
 
-func TestRunWithLogAllDoesNotAddLinksToLogFile(t *testing.T) {
+func TestRunWithLogAllDoesNotAddLinksToSummary(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		w.Write([]byte(`<a href="/ok">OK</a>`))
@@ -621,16 +728,20 @@ func TestRunWithLogAllDoesNotAddLinksToLogFile(t *testing.T) {
 	c.Run()
 	c.Close()
 
-	data, err := os.ReadFile(cfg.LogFile)
+	data, err := os.ReadFile(cfg.SummaryFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// -log-all targets the CSV only; it must not inject link rows into the log.
+	// -log-all targets the report CSV only; it must not inject link rows into
+	// the summary, and no legacy .log file should be produced any more.
 	if strings.Contains(string(data), "visited hyperlink") {
-		t.Errorf("log-all leaked visited links into log file:\n%s", data)
+		t.Errorf("log-all leaked visited links into summary:\n%s", data)
 	}
-	if !strings.Contains(string(data), "CRAWL STATISTICS") {
-		t.Errorf("stats log missing summary:\n%s", data)
+	if !strings.HasPrefix(string(data), "Group;Section;Key;Count") {
+		t.Errorf("summary CSV missing header:\n%s", data)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(cfg.OutputFile, ".csv") + ".log"); !os.IsNotExist(err) {
+		t.Errorf("unexpected legacy .log file: %v", err)
 	}
 }
 
@@ -1298,7 +1409,7 @@ func TestEnqueueLinkStopsAtLimit(t *testing.T) {
 	}
 }
 
-func TestRunWithUnwritableLogFile(t *testing.T) {
+func TestRunWithUnwritableSummaryFile(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
 		w.Write([]byte(`<a href="/page1">Page 1</a>`))
@@ -1317,16 +1428,16 @@ func TestRunWithUnwritableLogFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Point the stats log at an unwritable location so Run falls back to
+	// Point the summary CSV at an unwritable location so Run falls back to
 	// printing the summary on stdout.
-	cfg.LogFile = t.TempDir() + "/no/such/dir/stats.log"
+	cfg.SummaryFile = t.TempDir() + "/no/such/dir/summary.csv"
 
 	c := mustNewCrawler(t, cfg)
 	c.Run()
 	c.Close()
 
 	if _, err := os.Stat(outputFile); os.IsNotExist(err) {
-		t.Error("output CSV should still be written even when the stats log fails")
+		t.Error("output CSV should still be written even when the summary fails")
 	}
 }
 

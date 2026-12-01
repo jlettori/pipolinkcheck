@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ const (
 	resultsQueueSize = 1_000
 	flushInterval    = 500 * time.Millisecond
 	csvSeparator     = ';'
+	summaryExtension = ".summary.csv"
 
 	minWorkers        = 2
 	maxWorkers        = 16
@@ -69,7 +71,9 @@ type Config struct {
 	Workers       int    // number of parallel workers (0 for auto-compute).
 	MaxLinks      int    // bounds the number of unique links crawled.
 	OutputFile    string // path of the output CSV file.
-	LogFile       string // path of the stats log file.
+	SummaryFile   string // path of the summary CSV file.
+	GroupSelector string // CSS selector whose text supplies a page's group value.
+	GroupRegex    string // case-insensitive regex extracting the group value from the selected text.
 	Verbose       bool   // enables detailed logging output.
 	LogAll        bool   // logs every visited link in the CSV result, not only broken ones.
 	InsecureTLS   bool   // skips TLS certificate verification.
@@ -79,8 +83,9 @@ type Config struct {
 	Headed        bool   // show Chrome window (for manual login).
 	Login         bool   // open Chrome for manual login, then exit.
 
-	allowedURL  []url.URL // parsed allowed URL prefixes.
-	excludedURL []url.URL // parsed excluded URL prefixes.
+	allowedURL   []url.URL      // parsed allowed URL prefixes.
+	excludedURL  []url.URL      // parsed excluded URL prefixes.
+	groupMatcher *regexp.Regexp // compiled, case-insensitive group regex.
 }
 
 // NewConfig parses command-line flags and returns a populated Config.
@@ -126,6 +131,8 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs.BoolVar(&cfg.NoExternal, "no-external", false, "skips checking links outside the allowed prefixes")
 	fs.IntVar(&cfg.RenderTabs, "render-tabs", defaultRenderTabs, fmt.Sprintf("Number of Chrome tabs used concurrently (0 for default %d)", defaultRenderTabs))
 	fs.StringVar(&cfg.ChromeProfile, "chrome-profile", "", "Chrome user data directory for persistent cookies/login")
+	fs.StringVar(&cfg.GroupSelector, "group-selector", "", "CSS selector whose text supplies the group value for a page")
+	fs.StringVar(&cfg.GroupRegex, "group-regex", "", "case-insensitive regex extracting the group value from the selector's text (first capture group, or the whole match)")
 	fs.BoolVar(&cfg.Headed, "headed", false, "show Chrome window (use for manual SAML/login)")
 	fs.BoolVar(&cfg.Login, "login", false, "open Chrome to the base URL for manual login, then exit")
 	return fs
@@ -150,6 +157,17 @@ func NewConfigWithOptions(cfg *Config) (*Config, error) {
 	}
 	if baseURL.Host == "" {
 		return nil, fmt.Errorf("%w: missing host", errInvalidBaseURL)
+	}
+
+	if (cfg.GroupSelector == "") != (cfg.GroupRegex == "") {
+		return nil, fmt.Errorf("group-selector and group-regex must be provided together")
+	}
+	var groupMatcher *regexp.Regexp
+	if cfg.GroupRegex != "" {
+		groupMatcher, err = regexp.Compile("(?i)" + cfg.GroupRegex)
+		if err != nil {
+			return nil, fmt.Errorf("invalid group regex: %w", err)
+		}
 	}
 
 	allowedURL, err := parseURLList(cfg.AllowedURLs, cfg.BaseURL, baseURL)
@@ -186,7 +204,8 @@ func NewConfigWithOptions(cfg *Config) (*Config, error) {
 	if cfg.OutputFile == "" {
 		cfg.OutputFile = defaultOutputFileFromURL(cfg.BaseURL)
 	}
-	cfg.LogFile = logPathForOutput(cfg.OutputFile)
+	cfg.groupMatcher = groupMatcher
+	cfg.SummaryFile = summaryPathForOutput(cfg.OutputFile)
 	if cfg.ChromeProfile == "" {
 		cfg.ChromeProfile = defaultChromeProfileDir()
 	}
@@ -289,15 +308,15 @@ func defaultOutputFileFromURL(rawURL string) string {
 	return appPrefix + "-" + base + ".csv"
 }
 
-// logPathForOutput returns a stats log path for the given output file by
-// replacing its extension with ".log" (e.g. "out.csv" -> "out.log",
-// "out.txt" -> "out.log", "out" -> "out.log").
-func logPathForOutput(outputFile string) string {
+// summaryPathForOutput returns a summary CSV path for the given output file by
+// replacing its extension with ".summary.csv" (e.g. "out.csv" ->
+// "out.summary.csv", "out.txt" -> "out.summary.csv", "out" -> "out.summary.csv").
+func summaryPathForOutput(outputFile string) string {
 	if i := strings.LastIndexByte(outputFile, '.'); i != -1 {
-		return outputFile[:i] + ".log"
+		return outputFile[:i] + summaryExtension
 	}
 
-	return outputFile + ".log"
+	return outputFile + summaryExtension
 }
 
 // sanitizeFilename replaces any character that isn't alphanumeric, dash, dot, or underscore with '-'.

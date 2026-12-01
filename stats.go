@@ -2,10 +2,12 @@ package main
 
 import (
 	"cmp"
+	"encoding/csv"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -20,6 +22,7 @@ type Stats struct {
 	errorsByMime    map[string]int64    // broken links per response MIME type.
 	errorsByStatus  map[ErrorCode]int64 // broken links per HTTP status code.
 	totalErrors     int64               // total number of broken links found.
+	groups          map[string]*Stats   // per-group counters; the empty group is the root itself.
 }
 
 // NewStats creates and returns a new Stats instance.
@@ -28,6 +31,52 @@ func NewStats() *Stats {
 		resourcesByMime: make(map[string]int64),
 		errorsByMime:    make(map[string]int64),
 		errorsByStatus:  make(map[ErrorCode]int64),
+		groups:          make(map[string]*Stats),
+	}
+}
+
+// For returns the stats bucket for group. The empty group is the root, so
+// crawls without grouping keep all counters in one place. Child buckets are
+// created lazily and share no state with their siblings.
+func (st *Stats) For(group string) *Stats {
+	if group == "" {
+		return st
+	}
+
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if child, ok := st.groups[group]; ok {
+		return child
+	}
+	child := &Stats{
+		resourcesByMime: make(map[string]int64),
+		errorsByMime:    make(map[string]int64),
+		errorsByStatus:  make(map[ErrorCode]int64),
+		groups:          make(map[string]*Stats),
+	}
+	st.groups[group] = child
+	return child
+}
+
+// statsSnapshot is a consistent copy of one bucket's counters.
+type statsSnapshot struct {
+	resources      map[string]int64
+	links          int64
+	errorsByMime   map[string]int64
+	errorsByStatus map[ErrorCode]int64
+	totalErrors    int64
+}
+
+// snapshot copies the counters while holding the bucket's lock.
+func (st *Stats) snapshot() statsSnapshot {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return statsSnapshot{
+		resources:      maps.Clone(st.resourcesByMime),
+		links:          st.linksEnqueued,
+		errorsByMime:   maps.Clone(st.errorsByMime),
+		errorsByStatus: maps.Clone(st.errorsByStatus),
+		totalErrors:    st.totalErrors,
 	}
 }
 
@@ -85,6 +134,52 @@ func (st *Stats) Print(w io.Writer) {
 	printErrors(w, errorsByMime, errorsByStatus, totalErrors)
 
 	fmt.Fprintln(w, statsRule)
+}
+
+// PrintCSV writes a machine-readable summary to w, one row per counter with a
+// Group column that is empty when no group selector was configured. Each group
+// is written in sorted order, with the empty group first.
+func (st *Stats) PrintCSV(w io.Writer) {
+	st.mu.Lock()
+	groups := make(map[string]*Stats, len(st.groups)+1)
+	for group, child := range st.groups {
+		groups[group] = child
+	}
+	groups[""] = st
+	st.mu.Unlock()
+
+	names := make([]string, 0, len(groups))
+	for group := range groups {
+		names = append(names, group)
+	}
+	slices.Sort(names)
+
+	cw := csv.NewWriter(w)
+	cw.Comma = csvSeparator
+	_ = cw.Write([]string{"Group", "Section", "Key", "Count"})
+	for _, group := range names {
+		gcell := sanitizeCSVCell(group)
+		snap := groups[group].snapshot()
+
+		_ = cw.Write([]string{gcell, "Links enqueued", "", strconv.FormatInt(snap.links, 10)})
+		for _, mime := range slices.Sorted(maps.Keys(snap.resources)) {
+			if n := snap.resources[mime]; n != 0 {
+				_ = cw.Write([]string{gcell, "Visited resources", sanitizeCSVCell(mime), strconv.FormatInt(n, 10)})
+			}
+		}
+		for _, mime := range slices.Sorted(maps.Keys(snap.errorsByMime)) {
+			if n := snap.errorsByMime[mime]; n != 0 {
+				_ = cw.Write([]string{gcell, "Errors by MIME type", sanitizeCSVCell(mime), strconv.FormatInt(n, 10)})
+			}
+		}
+		for _, code := range slices.Sorted(maps.Keys(snap.errorsByStatus)) {
+			if n := snap.errorsByStatus[code]; n != 0 {
+				_ = cw.Write([]string{gcell, "Errors by status code", strconv.Itoa(int(code)), strconv.FormatInt(n, 10)})
+			}
+		}
+		_ = cw.Write([]string{gcell, "Total errors", "", strconv.FormatInt(snap.totalErrors, 10)})
+	}
+	cw.Flush()
 }
 
 // printResourcesByMime prints the number of visited resources per MIME type.

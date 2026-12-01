@@ -81,6 +81,10 @@ Options:
     	Chrome user data directory for persistent cookies/login
   -excluded string
     	Comma-separated list of excluded URL prefixes
+  -group-regex string
+    	case-insensitive regex extracting the group value from the selector's text (first capture group, or the whole match)
+  -group-selector string
+    	CSS selector whose text supplies the group value for a page
   -headed
     	show Chrome window (use for manual SAML/login)
   -insecure-tls
@@ -118,9 +122,11 @@ Options:
 | `-maxlinks` | `1000000` | Maximum number of unique links to crawl before discovery stops (bounds memory usage) |
 | `-workers` | `0` | Number of parallel workers (`0` auto-computes from CPU count; clamped to 2–16) |
 | `-output` | *derived from URL* | Output CSV file path (e.g. `pipolinkcheck-www.example.com.csv`) |
+| `-group-selector` | *(none)* | CSS selector whose text supplies the group value of each page; discovered links inherit it |
+| `-group-regex` | *(none)* | Case-insensitive regex extracting the group value from that text (first capture group, or the whole match); must be used with `-group-selector` |
 | `-user-agent` | `Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)` | User-Agent header sent with each request |
 | `-verbose` | `true` | Log every crawled URL; use `-verbose=false` to silence |
-| `-log-all` | `false` | Write every visited link to the CSV result, not only broken ones; the `.log` stats file is unchanged |
+| `-log-all` | `false` | Write every visited link to the CSV result, not only broken ones; the summary CSV is unchanged |
 | `-insecure-tls` | `false` | Skip TLS certificate verification (only for self-signed sites; not recommended) |
 | `-no-external` | `false` | Skip checking links outside the allowed prefixes |
 | `-render-tabs` | `4` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 4) |
@@ -238,7 +244,8 @@ pipolinkcheck -base https://example.com -output /tmp/broken-links.csv
 
 If `-output` is omitted, a filename is derived from the URL
 (`pipolinkcheck-www.example.com.csv`) and the crawler also writes a matching
-stats log (`pipolinkcheck-www.example.com.log`).
+summary CSV (`pipolinkcheck-www.example.com.summary.csv`). No `.log` file is
+produced.
 
 ### Use a custom User-Agent
 
@@ -257,7 +264,7 @@ pipolinkcheck -base https://example.com -verbose=false
 
 By default the CSV report contains only broken links. Add `-log-all` to write
 every visited link to the CSV as well, with its HTTP status code. The CSV is
-streamed continuously; the `.log` stats file is not modified by `-log-all`.
+streamed continuously; the summary CSV is not modified by `-log-all`.
 
 ```bash
 pipolinkcheck -base https://example.com -log-all
@@ -316,6 +323,30 @@ pipolinkcheck -base https://intranet.example -render-tabs 8
 All tabs open in the same Chrome window and share the same browser profile and
 login session.
 
+### Group results by a value on each page
+
+On sites that host several tenants, brands or sections in one crawl, you can
+tag every row with a value taken from the page where the link was found:
+
+```bash
+pipolinkcheck \
+  -base https://intranet.example \
+  -group-selector '#client' \
+  -group-regex 'Client (\w+)'
+```
+
+For each page, the crawler reads the text of the first element matching the
+CSS selector (after JavaScript has settled) and applies the regex. The first
+capture group is used — `Client ACME` above yields `ACME`. If the regex has no
+capture group, the whole match is used. Matching is case-insensitive, but the
+captured value keeps its original case. Missing elements, non-matching regexes
+and empty captures all produce an empty `Group` value; the row is still
+written. Links discovered on a page inherit that page's group, and `-log-all`
+rows are grouped too.
+
+Both flags must be supplied together. The group value appears in the CSV's
+`Group` column and in the summary CSV — no files are split.
+
 ### A full example combining options
 
 ```bash
@@ -346,6 +377,7 @@ A semicolon-delimited (`;`) CSV with the following columns:
 | `Link` | The URL that was checked (broken, or every visited link with `-log-all`) |
 | `Status Code` | HTTP status returned (e.g. `404`), or one of the internal codes below when the link fails before an HTTP response |
 | `Error message` | Human-readable description of the failure — the standard status description for HTTP errors (e.g. `Not Found`), or the textual error for internal failures (e.g. DNS, TLS, timeout) |
+| `Group` | Value extracted from the source page with `-group-selector`/`-group-regex`; empty when no grouping is configured or the page does not match |
 
 Internal error codes written to the `Status Code` column when a request fails
 before any HTTP response is received:
@@ -358,20 +390,33 @@ before any HTTP response is received:
 Example report:
 
 ```csv
-MIME Type;Source Page;Link Name;Selector;Link;Status Code;Error message
-text/html;https://www.example.com/;;main#contents > section.block > p > a;https://www.example.com/old-page.html;404;Not Found
-image/png;https://www.example.com/;banner;header > div.logo > img;https://www.example.com/img/banner.png;500;Internal Server Error
-text/html;https://www.example.com/contact;read more;footer > ul.footer-links > li > a;https://www.example.com/privacy;404;Not Found
+MIME Type;Source Page;Link Name;Selector;Link;Status Code;Error message;Group
+text/html;https://www.example.com/;;main#contents > section.block > p > a;https://www.example.com/old-page.html;404;Not Found;ACME
+image/png;https://www.example.com/;banner;header > div.logo > img;https://www.example.com/img/banner.png;500;Internal Server Error;ACME
+text/html;https://www.example.com/contact;read more;footer > ul.footer-links > li > a;https://www.example.com/privacy;404;Not Found;
 ```
 
 The file is written with a UTF-8 BOM so it opens correctly in Excel/LibreOffice.
 Cells are escaped to prevent spreadsheet formula injection.
 
-### 2. Stats log (`<output>.log`)
+### 2. Summary CSV (`<output>.summary.csv`)
 
-A human-readable crawl summary: visited resources by MIME type, links enqueued,
-and a breakdown of broken links by MIME type and HTTP status code.
-`-log-all` does not modify this file.
+A semicolon-delimited summary with the header `Group;Section;Key;Count`. Each
+group (empty when grouping is not configured) gets rows for links enqueued,
+visited resources by MIME type, errors by MIME type, errors by status code and
+total errors. `-log-all` does not modify this file. No human-readable `.log`
+file is written.
+
+```csv
+Group;Section;Key;Count
+;Links enqueued;;12
+;Visited resources;text/html;10
+;Total errors;;0
+ACME;Links enqueued;;3
+ACME;Visited resources;text/html;3
+ACME;Errors by status code;404;1
+ACME;Total errors;;1
+```
 
 ## Development
 

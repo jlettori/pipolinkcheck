@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,16 @@ import (
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
 )
+
+func TestFetchContextCancelsWaitingForTab(t *testing.T) {
+	r := &browserRenderer{tabs: make(chan *browserTab), done: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, err := r.fetchWithContext(ctx, "http://example.com", false, "", nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("fetchWithContext() = %v; want deadline exceeded", err)
+	}
+}
 
 func TestPersistentCookieParams(t *testing.T) {
 	expires := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
@@ -108,6 +119,63 @@ func TestPersistentCookieParamsEmpty(t *testing.T) {
 	persistentOnly := []*network.Cookie{{Name: "keep", Session: false}}
 	if got := persistentCookieParams(persistentOnly, time.Now()); len(got) != 0 {
 		t.Errorf("persistentCookieParams(persistent only) = %v; want empty", got)
+	}
+}
+
+func TestGroupFromText(t *testing.T) {
+	tests := []struct {
+		name, text string
+		matcher    *regexp.Regexp
+		want       string
+	}{
+		{name: "first capture group", text: "Client ACME Corp", matcher: regexp.MustCompile(`Client (\w+)`), want: "ACME"},
+		{name: "case insensitive and preserved", text: "client acme", matcher: regexp.MustCompile(`(?i)client\s+(\w+)`), want: "acme"},
+		{name: "whole match when no capture group", text: "Client ACME", matcher: regexp.MustCompile(`(?i)ACME`), want: "ACME"},
+		{name: "trimmed", text: "Client  ACME  ", matcher: regexp.MustCompile(`Client\s+(\w+)`), want: "ACME"},
+		{name: "no match", text: "nothing here", matcher: regexp.MustCompile(`Client (\w+)`), want: ""},
+		{name: "nil matcher", text: "Client ACME", matcher: nil, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := groupFromText(tt.text, tt.matcher); got != tt.want {
+				t.Errorf("groupFromText(%q) = %q; want %q", tt.text, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFetchWithGroupExtractsValueFromRenderedPage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<html><body><span id="client">Client ACME</span></body></html>`))
+	}))
+	defer server.Close()
+
+	// A throwaway profile avoids killExistingChrome terminating the shared test
+	// browser; grouping is passed per call, so no state is shared with it.
+	b, err := newBrowserRenderer(t.Context(), "", false, 1, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.wait = 0
+	defer b.Close()
+
+	matcher := regexp.MustCompile(`(?i)client\s+(\w+)`)
+	res, err := b.FetchWithGroup(server.URL, true, "#client", matcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.group != "ACME" {
+		t.Errorf("group = %q; want %q", res.group, "ACME")
+	}
+
+	// A non-matching regex leaves the group empty rather than failing the fetch.
+	res, err = b.FetchWithGroup(server.URL, true, "#client", regexp.MustCompile(`Client \d+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.group != "" {
+		t.Errorf("group = %q; want empty for a non-matching regex", res.group)
 	}
 }
 
