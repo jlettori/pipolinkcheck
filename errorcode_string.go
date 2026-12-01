@@ -45,12 +45,11 @@ func _() {
 	_ = x[errCodeCloudflare527-527]
 	_ = x[errCodeCloudflare530-530]
 	_ = x[errCodeLinkedInDenied-999]
-	_ = x[errCodeRequestConstruction-1001]
 	_ = x[errCodeRequestFailed-1002]
 	_ = x[errCodeProcessingPanic-1003]
 }
 
-const _ErrorCode_name = "Bad RequestUnauthorizedForbiddenNot FoundMethod Not AllowedNot AcceptableRequest TimeoutConflictGoneLength RequiredPayload Too LargeURI Too LongUnsupported Media TypeRange Not SatisfiableUnprocessable EntityUpgrade RequiredPrecondition RequiredToo Many RequestsRequest Header Fields Too LargeUnavailable For Legal ReasonsInternal Server ErrorNot ImplementedBad GatewayService UnavailableGateway TimeoutHTTP Version Not SupportedNetwork Authentication RequiredUnknown ErrorWeb Server Is DownConnection Timed OutOrigin Is UnreachableA Timeout OccurredSSL Handshake FailedInvalid SSL CertificateRailgun ErrorOrigin DNS ErrorLinkedIn denied the requestbuilding the HTTP request failedthe HTTP request could not be completedprocessing the link panicked"
+const _ErrorCode_name = "Bad RequestUnauthorizedForbiddenNot FoundMethod Not AllowedNot AcceptableRequest TimeoutConflictGoneLength RequiredPayload Too LargeURI Too LongUnsupported Media TypeRange Not SatisfiableUnprocessable EntityUpgrade RequiredPrecondition RequiredToo Many RequestsRequest Header Fields Too LargeUnavailable For Legal ReasonsInternal Server ErrorNot ImplementedBad GatewayService UnavailableGateway TimeoutHTTP Version Not SupportedNetwork Authentication RequiredUnknown ErrorWeb Server Is DownConnection Timed OutOrigin Is UnreachableA Timeout OccurredSSL Handshake FailedInvalid SSL CertificateRailgun ErrorOrigin DNS ErrorLinkedIn denied the requestthe HTTP request could not be completedprocessing the link panicked"
 
 var _ErrorCode_map = map[ErrorCode]string{
 	400:  _ErrorCode_name[0:11],
@@ -90,9 +89,8 @@ var _ErrorCode_map = map[ErrorCode]string{
 	527:  _ErrorCode_name[592:605],
 	530:  _ErrorCode_name[605:621],
 	999:  _ErrorCode_name[621:648],
-	1001: _ErrorCode_name[648:680],
-	1002: _ErrorCode_name[680:719],
-	1003: _ErrorCode_name[719:747],
+	1002: _ErrorCode_name[648:687],
+	1003: _ErrorCode_name[687:715],
 }
 
 func (i ErrorCode) String() string {

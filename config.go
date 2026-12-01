@@ -23,13 +23,6 @@ const (
 	defaultUserAgent  = "Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)" // defaultUserAgent is sent with every HTTP request.
 	linkQueueSize     = 10000                                            // linkQueueSize is the buffered size of the discovered-link channel.
 	resultsQueueSize  = 100                                              // resultsQueueSize is the buffered size of the broken-link channel.
-	requestTimeout    = 15 * time.Second                                 // requestTimeout bounds each individual HTTP request.
-	maxRetries        = 3                                                // maxRetries is the number of retry attempts after a transient request failure.
-	backoffBase       = 200 * time.Millisecond                           // backoffBase is the initial delay before the first retry.
-	backoffMax        = 2 * time.Second                                  // backoffMax caps the delay between retries.
-	maxRedirects      = 10                                               // maxRedirects caps the number of redirects followed per request.
-	maxBodySize       = 10 * 1024 * 1024                                 // maxBodySize caps the number of HTML bytes parsed for links.
-	maxDrainSize      = 64 * 1024                                        // maxDrainSize caps the bytes read from an unread body so its connection can be reused.
 	minWorkers        = 2                                                // minWorkers is the minimum number of crawl worker goroutines.
 	maxWorkers        = 16                                               // maxWorkers is the maximum number of crawl worker goroutines.
 	inFlightPerWorker = 4                                                // inFlightPerWorker bounds how many links each worker may process concurrently.
@@ -71,7 +64,6 @@ type Config struct {
 	LogAll        bool   // logs every visited link in the CSV result, not only broken ones.
 	InsecureTLS   bool   // skips TLS certificate verification.
 	NoExternal    bool   // skips checking links outside the allowed prefixes.
-	Render        bool   // renders pages with Chrome before extracting links.
 	RenderTabs    int    // number of Chrome tabs rendering pages concurrently.
 	ChromeProfile string // Chrome user data directory (persistent login).
 	Headed        bool   // show Chrome window (for manual login).
@@ -122,8 +114,7 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs.BoolVar(&cfg.LogAll, "log-all", false, "log every visited link in the CSV result, not only broken ones")
 	fs.BoolVar(&cfg.InsecureTLS, "insecure-tls", false, "skips TLS certificate verification (not recommended)")
 	fs.BoolVar(&cfg.NoExternal, "no-external", false, "skips checking links outside the allowed prefixes")
-	fs.BoolVar(&cfg.Render, "render", false, "render pages with Chrome before extracting links (for JavaScript-generated pages)")
-	fs.IntVar(&cfg.RenderTabs, "render-tabs", defaultRenderTabs, "Number of Chrome tabs used concurrently with -render (0 for default 2)")
+	fs.IntVar(&cfg.RenderTabs, "render-tabs", defaultRenderTabs, "Number of Chrome tabs used concurrently (0 for default 2)")
 	fs.StringVar(&cfg.ChromeProfile, "chrome-profile", "", "Chrome user data directory for persistent cookies/login")
 	fs.BoolVar(&cfg.Headed, "headed", false, "show Chrome window (use for manual SAML/login)")
 	fs.BoolVar(&cfg.Login, "login", false, "open Chrome to the base URL for manual login, then exit")

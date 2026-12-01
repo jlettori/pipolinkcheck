@@ -25,6 +25,17 @@ func mustNewCrawler(t *testing.T, cfg *Config) *Crawler {
 	return NewCrawler(t.Context(), cfg, rw)
 }
 
+// mustNewBrowser starts a Chrome renderer for tests, failing on error.
+func mustNewBrowser(t *testing.T) *browserRenderer {
+	t.Helper()
+	r, err := newBrowserRenderer(t.Context(), t.TempDir(), false, 1, false, "")
+	if err != nil {
+		t.Fatalf("newBrowserRenderer() unexpected error: %v", err)
+	}
+	t.Cleanup(r.Close)
+	return r
+}
+
 func TestNewCrawler(t *testing.T) {
 	cfg, err := NewConfigWithOptions(&Config{
 		BaseURL:     "https://example.com",
@@ -49,8 +60,8 @@ func TestNewCrawler(t *testing.T) {
 	if c.rateLimiter == nil {
 		t.Error("rateLimiter should not be nil")
 	}
-	if c.httpClient == nil {
-		t.Error("httpClient should not be nil")
+	if c.browser == nil {
+		t.Error("browser should not be nil")
 	}
 	if c.linkCh == nil {
 		t.Error("linkChan should not be nil")
@@ -67,6 +78,7 @@ func TestProcess_404(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte("<html><body>not found</body></html>"))
 	}))
 	defer server.Close()
 
@@ -81,7 +93,7 @@ func TestProcess_404(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/broken", Follow: true})
+	c.processRendered(Link{SourcePage: server.URL, URL: server.URL + "/broken", Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -118,7 +130,7 @@ func TestProcess_200HTML(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/", Follow: true})
+	c.processRendered(Link{SourcePage: server.URL, URL: server.URL + "/", Follow: true})
 
 	if _, ok := c.visited.Load(server.URL + "/page1"); !ok {
 		t.Error("expected /page1 to be visited")
@@ -144,7 +156,7 @@ func TestProcess_NonHTML(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/", Follow: true})
+	c.processRendered(Link{SourcePage: server.URL, URL: server.URL + "/", Follow: true})
 
 	count := 0
 	c.visited.Range(func(_, _ any) bool {
@@ -176,7 +188,7 @@ func TestProcessVerbose(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/", Follow: true})
+	c.processRendered(Link{SourcePage: server.URL, URL: server.URL + "/", Follow: true})
 
 	if _, ok := c.visited.Load(server.URL + "/ok"); !ok {
 		t.Error("expected /ok to be visited")
@@ -202,7 +214,7 @@ func TestProcessExcluded(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/excluded", Follow: true})
+	c.processRendered(Link{SourcePage: server.URL, URL: server.URL + "/excluded", Follow: true})
 
 	count := 0
 	c.visited.Range(func(_, _ any) bool {
@@ -233,7 +245,7 @@ func TestProcessNonHTMLInitial(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: "", URL: server.URL + "/", Follow: true})
+	c.processRendered(Link{SourcePage: "", URL: server.URL + "/", Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -245,86 +257,10 @@ func TestProcessNonHTMLInitial(t *testing.T) {
 	}
 }
 
-func TestProcessNonHyperlink(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "HEAD" {
-			t.Errorf("expected HEAD request, got %s", r.Method)
-		}
-		w.Header().Set("Content-Type", "text/html")
-		w.Write([]byte(`<a href="/page1">link</a>`))
-	}))
-	defer server.Close()
-
-	cfg, err := NewConfigWithOptions(&Config{
-		BaseURL:     server.URL,
-		AllowedURLs: server.URL,
-		UserAgent:   "test",
-		OutputFile:  t.TempDir() + "/test.csv",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := mustNewCrawler(t, cfg)
-	defer c.Close()
-
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/"})
-
-	// Non-hyperlinks use HEAD, so extraction won't run. No visited URLs expected.
-	count := 0
-	c.visited.Range(func(_, _ any) bool {
-		count++
-		return true
-	})
-	if count != 0 {
-		t.Error("expected no visited URLs for non-hyperlink (HEAD only)")
-	}
-}
-
-func TestProcessNonHyperlink_headMethodNotAllowedFallsBackToGET(t *testing.T) {
-	var headReqs, getReqs atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == "HEAD" {
-			headReqs.Add(1)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		getReqs.Add(1)
-		w.Header().Set("Content-Type", "text/html")
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	cfg, err := NewConfigWithOptions(&Config{
-		BaseURL:     server.URL,
-		AllowedURLs: server.URL,
-		UserAgent:   "test",
-		OutputFile:  t.TempDir() + "/test.csv",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := mustNewCrawler(t, cfg)
-	defer c.Close()
-
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/img.png"})
-
-	select {
-	case res := <-c.resultCh:
-		t.Errorf("expected no broken result, got %+v", res)
-	default:
-	}
-
-	if headReqs.Load() != 1 {
-		t.Errorf("expected exactly 1 HEAD request, got %d", headReqs.Load())
-	}
-	if getReqs.Load() != 1 {
-		t.Errorf("expected exactly 1 GET fallback request, got %d", getReqs.Load())
-	}
-}
-
 func TestProcessNonHyperlinkBroken(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte("not found"))
 	}))
 	defer server.Close()
 
@@ -340,7 +276,7 @@ func TestProcessNonHyperlinkBroken(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: server.URL, URL: server.URL + "/img.png"})
+	c.processRendered(Link{SourcePage: server.URL, URL: server.URL + "/img.png"})
 
 	select {
 	case res := <-c.resultCh:
@@ -413,6 +349,7 @@ func TestRunWithBrokenLinks(t *testing.T) {
 		if r.URL.Path == "/broken" {
 			w.Header().Set("Content-Type", "text/html")
 			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte("<html><body>not found</body></html>"))
 			return
 		}
 		w.Header().Set("Content-Type", "text/html")
@@ -493,7 +430,9 @@ func TestRunWithoutLogAllOmitsVisitedLinks(t *testing.T) {
 func TestRunWithLogAllWritesAllVisitedLinksToCSV(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/broken" {
+			w.Header().Set("Content-Type", "text/html")
 			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte("<html><body>not found</body></html>"))
 			return
 		}
 		if r.URL.Path == "/redir" {
@@ -669,7 +608,9 @@ func TestRunWithLogAllDoesNotAddLinksToLogFile(t *testing.T) {
 func TestProcessLinkOutsideAllowedStillChecked(t *testing.T) {
 	// The broken link points to a server that is NOT part of the allowed URLs.
 	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
 		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte("<html><body>not found</body></html>"))
 	}))
 	defer external.Close()
 
@@ -691,7 +632,7 @@ func TestProcessLinkOutsideAllowedStillChecked(t *testing.T) {
 	defer c.Close()
 
 	linkURL := external.URL + "/broken"
-	c.process(Link{SourcePage: site.URL, URL: linkURL, Follow: true})
+	c.processRendered(Link{SourcePage: site.URL, URL: linkURL, Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -732,7 +673,7 @@ func TestProcessLinkOutsideAllowedNotCrawled(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: site.URL, URL: external.URL + "/", Follow: true})
+	c.processRendered(Link{SourcePage: site.URL, URL: external.URL + "/", Follow: true})
 
 	if _, ok := c.visited.Load(external.URL + "/child"); ok {
 		t.Error("expected links on a page outside the allowed prefixes NOT to be crawled")
@@ -773,7 +714,7 @@ func TestProcessLinkOutsideAllowedNotCheckedWhenNoExternal(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{SourcePage: site.URL, URL: external.URL + "/broken", Follow: true})
+	c.processRendered(Link{SourcePage: site.URL, URL: external.URL + "/broken", Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -829,7 +770,8 @@ func TestAtLinkLimit(t *testing.T) {
 
 func TestSafeProcessRecoversPanic(t *testing.T) {
 	c := &Crawler{
-		cfg:      nil, // process() dereferences c.cfg.Verbose, forcing a panic.
+		cfg:      nil, // processRendered dereferences c.cfg.Verbose, forcing a panic.
+		browser:  &browserRenderer{},
 		stats:    NewStats(),
 		resultCh: make(chan BrokenLink, 1),
 	}
@@ -852,6 +794,7 @@ func TestSafeProcessRecoversPanic(t *testing.T) {
 func TestProcessTooManyRequestsDecreasesRate(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte("slow down"))
 	}))
 	defer server.Close()
 
@@ -867,8 +810,9 @@ func TestProcessTooManyRequestsDecreasesRate(t *testing.T) {
 	// Build the crawler manually so the auto-increase goroutine is not started,
 	// keeping the rate assertions deterministic.
 	c := &Crawler{
-		cfg:        cfg,
-		httpClient: &http.Client{},
+		ctx:     t.Context(),
+		cfg:     cfg,
+		browser: mustNewBrowser(t),
 		rateLimiter: &RateLimiter{
 			rate:        maxReqsPerSecond,
 			initialRate: maxReqsPerSecond,
@@ -876,10 +820,11 @@ func TestProcessTooManyRequestsDecreasesRate(t *testing.T) {
 		},
 		stats:    NewStats(),
 		resultCh: make(chan BrokenLink, 1),
+		linkCh:   make(chan Link, 8),
 		visited:  sync.Map{},
 	}
 
-	c.process(Link{URL: server.URL, Follow: true})
+	c.processRendered(Link{URL: server.URL, Follow: true})
 
 	if got := c.rateLimiter.rate; got != maxReqsPerSecond-1 {
 		t.Errorf("rate after 429 = %d; want %d", got, maxReqsPerSecond-1)
@@ -889,6 +834,7 @@ func TestProcessTooManyRequestsDecreasesRate(t *testing.T) {
 func TestProcessTooManyRequestsWithLogAllEmitsVisitedNotBroken(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte("slow down"))
 	}))
 	defer server.Close()
 
@@ -904,7 +850,7 @@ func TestProcessTooManyRequestsWithLogAllEmitsVisitedNotBroken(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{URL: server.URL, Follow: true})
+	c.processRendered(Link{URL: server.URL, Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -944,8 +890,9 @@ func TestProcessTooManyRequestsIgnoresErrorPage(t *testing.T) {
 	}
 
 	c := &Crawler{
-		cfg:        cfg,
-		httpClient: &http.Client{},
+		ctx:     t.Context(),
+		cfg:     cfg,
+		browser: mustNewBrowser(t),
 		rateLimiter: &RateLimiter{
 			rate:        maxReqsPerSecond,
 			initialRate: maxReqsPerSecond,
@@ -957,7 +904,7 @@ func TestProcessTooManyRequestsIgnoresErrorPage(t *testing.T) {
 		visited:  sync.Map{},
 	}
 
-	c.process(Link{URL: server.URL, Follow: true})
+	c.processRendered(Link{URL: server.URL, Follow: true})
 
 	if got := c.visitedCount.Load(); got != 0 {
 		t.Errorf("links enqueued from 429 body = %d; want 0", got)
@@ -998,7 +945,7 @@ func TestProcessSkipsOutOfScopeRedirectSilently(t *testing.T) {
 	c := mustNewCrawler(t, cfg)
 	defer c.Close()
 
-	c.process(Link{URL: origin.URL, Follow: true})
+	c.processRendered(Link{URL: origin.URL, Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -1014,37 +961,6 @@ func TestProcessSkipsOutOfScopeRedirectSilently(t *testing.T) {
 	if mimes := c.stats.resourcesByMime; len(mimes) != 0 {
 		t.Errorf("MIME records for out-of-scope redirect = %v; want none", mimes)
 	}
-}
-
-// countingBody records how many times it was closed.
-type countingBody struct {
-	*strings.Reader
-	closed int
-}
-
-func (cb *countingBody) Close() error {
-	cb.closed++
-	return nil
-}
-
-func TestDrainAndClose(t *testing.T) {
-	rc := &countingBody{Reader: strings.NewReader("payload bytes")}
-	resp := &http.Response{Body: rc}
-
-	drainAndClose(resp)
-
-	if rc.closed != 1 {
-		t.Errorf("Close calls = %d; want 1", rc.closed)
-	}
-	// Reading to EOF is what allows net/http to pool the connection for reuse.
-	if n := rc.Len(); n != 0 {
-		t.Errorf("unread bytes after drain = %d; want 0", n)
-	}
-}
-
-func TestDrainAndCloseHandlesNil(t *testing.T) {
-	drainAndClose(nil)
-	drainAndClose(&http.Response{})
 }
 
 // An aborted crawl must return promptly, report the cancellation, and still
@@ -1148,7 +1064,7 @@ func TestProcessAfterCancellationReportsNothing(t *testing.T) {
 	c := NewCrawler(ctx, cfg, rw)
 	defer c.Close()
 
-	c.process(Link{URL: server.URL + "/missing", Follow: true})
+	c.processRendered(Link{URL: server.URL + "/missing", Follow: true})
 
 	select {
 	case res := <-c.resultCh:
@@ -1250,77 +1166,6 @@ func TestStatusMessage(t *testing.T) {
 		if got := statusMessage(tt.code); got != tt.want {
 			t.Errorf("statusMessage(%d) = %q; want %q", tt.code, got, tt.want)
 		}
-	}
-}
-
-func TestProcessRequestConstructionFails(t *testing.T) {
-	// A URL that http.NewRequest rejects makes do() report the construction
-	// error and return nil, so process() must bail out without crashing.
-	c := &Crawler{
-		cfg:        &Config{UserAgent: "test"},
-		httpClient: &http.Client{},
-		stats:      NewStats(),
-		resultCh:   make(chan BrokenLink, 1),
-	}
-
-	c.process(Link{URL: "http://[::1", Follow: true})
-
-	select {
-	case res := <-c.resultCh:
-		if res.statusCode != errCodeRequestConstruction {
-			t.Errorf("statusCode = %d; want %d", res.statusCode, errCodeRequestConstruction)
-		}
-	default:
-		t.Error("expected a broken-link result for the request construction error")
-	}
-}
-
-// headThenGETFails is a RoundTripper that answers HEAD with 405 and fails GET,
-// exercising the "HEAD unsupported, GET fallback also fails" branch of process.
-type headThenGETFails struct {
-	head, get atomic.Int32
-}
-
-func (t *headThenGETFails) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method == "HEAD" {
-		t.head.Add(1)
-		return &http.Response{
-			StatusCode: http.StatusMethodNotAllowed,
-			Status:     "405 Method Not Allowed",
-			Header:     make(http.Header),
-			Body:       io.NopCloser(strings.NewReader("")),
-			Request:    req,
-		}, nil
-	}
-	t.get.Add(1)
-	return nil, errors.New("get failed")
-}
-
-func TestProcessHeadFallbackGETFails(t *testing.T) {
-	transport := &headThenGETFails{}
-	c := &Crawler{
-		cfg:        &Config{UserAgent: "test"},
-		httpClient: &http.Client{Transport: transport},
-		stats:      NewStats(),
-		resultCh:   make(chan BrokenLink, 2),
-	}
-
-	c.process(Link{URL: "https://example.com/img.png"})
-
-	if transport.head.Load() != 1 {
-		t.Errorf("HEAD requests = %d; want 1", transport.head.Load())
-	}
-	if transport.get.Load() != 1 {
-		t.Errorf("GET fallback requests = %d; want 1", transport.get.Load())
-	}
-
-	select {
-	case res := <-c.resultCh:
-		if res.statusCode != errCodeRequestFailed {
-			t.Errorf("statusCode = %d; want %d", res.statusCode, errCodeRequestFailed)
-		}
-	default:
-		t.Error("expected a broken-link result when the GET fallback also fails")
 	}
 }
 
@@ -1445,7 +1290,6 @@ func TestCrawlerCloseWithResultWriterError(t *testing.T) {
 	c := &Crawler{
 		cfg:         cfg,
 		rateLimiter: NewRateLimiter(cfg.MaxReqs),
-		httpClient:  newHTTPClient(cfg.allowedURL, cfg.excludedURL, cfg.InsecureTLS),
 		resultW:     rw,
 		stats:       NewStats(),
 	}

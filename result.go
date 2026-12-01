@@ -15,7 +15,7 @@ import (
 // broken=false and no error message.
 type BrokenLink struct {
 	mimeType   string    // MIME type of the response, or "unknown" when no response was received.
-	statusCode ErrorCode // HTTP status code, or an internal error code (1001-1003) when no response was received.
+	statusCode ErrorCode // HTTP status code, or an internal error code (1002-1003) when no response was received.
 	sourcePage string    // page the link was found on.
 	linkName   string    // visible text, or alt/title attribute, of the link.
 	selector   string    // CSS-like path identifying the element's location on the page.

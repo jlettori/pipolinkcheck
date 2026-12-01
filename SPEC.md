@@ -22,9 +22,8 @@ A concurrent website crawler that discovers and reports broken links. It follows
 | `-user-agent` | string | `Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)` | User-Agent header |
 | `-verbose` | bool | `true` | Enable detailed logging |
 | `-log-all` | bool | `false` | Log every visited link in the CSV result, not only broken ones; does not modify `.log` |
-| `-insecure-tls` | bool | `false` | Skip TLS certificate verification |
+| `-insecure-tls` | bool | `false` | Skip TLS certificate verification (Chrome `ignore-certificate-errors`) |
 | `-no-external` | bool | `false` | Skip links outside allowed URL prefixes |
-| `-render` | bool | `false` | Render pages with Chrome before extracting links |
 | `-render-tabs` | int | `2` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 2) |
 | `-chrome-profile` | string | *(auto-detected)* | Chrome user data directory for persistent cookies/login |
 | `-headed` | bool | `false` | Show the Chrome window (for manual SAML/login) |
@@ -48,8 +47,7 @@ type ErrorCode int
 | 500–505, 511 | Standard HTTP server errors |
 | 520–527, 530 | Cloudflare-specific errors |
 | 999 | LinkedIn-specific error |
-| 1001 | Request construction failed |
-| 1002 | HTTP request failed (connection-level) |
+| 1002 | Request failed in Chrome (navigation/connection-level) |
 | 1003 | Link processing panicked |
 
 ### `Config`
@@ -71,7 +69,6 @@ type Config struct {
     LogAll        bool   // logs every visited link in the CSV result, not only broken ones
     InsecureTLS   bool   // skips TLS verification
     NoExternal    bool   // skips checking links outside allowed prefixes
-    Render        bool   // renders pages with Chrome before extracting links
     RenderTabs    int    // number of Chrome tabs rendering pages concurrently
     ChromeProfile string // Chrome user data directory (persistent login)
     Headed        bool   // show the Chrome window (for manual login)
@@ -141,7 +138,7 @@ type BrokenLink struct {
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `newBrowserRenderer` | `func newBrowserRenderer(parent context.Context, profile string, headed bool, tabs int) (*browserRenderer, error)` | Starts Chrome with an optional persistent profile and a pool of tabs for concurrent navigations. |
+| `newBrowserRenderer` | `func newBrowserRenderer(parent context.Context, profile string, headed bool, tabs int, insecureTLS bool, userAgent string) (*browserRenderer, error)` | Starts Chrome with an optional persistent profile and a pool of tabs for concurrent navigations. |
 | `(*browserRenderer).Fetch` | `func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, error)` | Navigates Chrome and returns the status, content type, and rendered HTML. |
 | `(*browserRenderer).WaitForLogin` | `func (r *browserRenderer) WaitForLogin(ctx context.Context, targetURL string, inScope func(string) bool) error` | Opens `targetURL` and blocks until the page is back in scope and settled, detecting the end of a SAML/SSO login. |
 | `(*browserRenderer).Close` | `func (r *browserRenderer) Close()` | Saves the login, then releases the browser process gracefully. |
@@ -183,13 +180,6 @@ type BrokenLink struct {
 
 | Name | Value | Notes |
 |------|-------|-------|
-| `requestTimeout` | `15s` | Per-request HTTP timeout |
-| `maxRetries` | `3` | Retry attempts for transient errors |
-| `backoffBase` | `200ms` | Initial retry delay |
-| `backoffMax` | `2s` | Maximum retry delay |
-| `maxRedirects` | `10` | Maximum HTTP redirects per request |
-| `maxBodySize` | `10 MB` | Maximum HTML body bytes parsed for links |
-| `maxDrainSize` | `64 KB` | Maximum unread body bytes drained for connection reuse |
 | `minWorkers` | `2` | Minimum crawl worker goroutines |
 | `maxWorkers` | `16` | Maximum crawl worker goroutines |
 | `inFlightPerWorker` | `4` | Concurrent link-processing slots per worker |
@@ -214,16 +204,14 @@ type BrokenLink struct {
 main()
  ├─ NewConfig()            parse CLI flags
  ├─ newResultWriter()      open CSV output file
- ├─ NewCrawler(ctx, ...)   build crawler (and Chrome renderer when -render)
- ├─ if -render -headed: open base URL, wait for login to land back in scope
+ ├─ NewCrawler(ctx, ...)   build crawler and Chrome renderer
+ ├─ if -headed: open base URL, wait for login to land back in scope
  ├─ Crawler.Run() error
  │   ├─ spawn consumer     reads from resultCh, writes BrokenLinks
  │   ├─ spawn N workers    read from linkCh
  │   │   └─ processAndDone()
  │   │       ├─ Wait() on RateLimiter
- │   │       └─ process()
- │   │           ├─ if Render: processRendered() via Chrome
- │   │           ├─ otherwise fetch URL via HTTP client
+ │   │       └─ processRendered() via Chrome
  │   │           ├─ record MIME type in Stats
  │   │           ├─ if follow + text/html:
  │   │           │   ├─ NewHTMLPage()
@@ -255,24 +243,19 @@ main()
 
 ### Redirect Validation
 
-The HTTP client validates each redirect against the same allowed/excluded prefix rules. Redirects to out-of-scope URLs are terminated.
+Chrome follows redirects; the final URL after any redirects is validated against the same allowed/excluded prefix rules. A page reached by a redirect to an out-of-scope URL is silently skipped (no CSV row, no MIME record, no links parsed).
 
 ---
 
-## HTTP Client
+## Browser (Chrome)
 
-- **Timeout:** 15 seconds per request.
-- **TLS:** Configurable verification; `-insecure-tls` disables certificate checks.
-- **Proxies:** Respects `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` environment variables.
-- **Redirects:** Up to 10 hops; validated against scope on each hop.
+Every page is fetched and rendered through Chrome. `processRendered` is the only crawling process; there is no plain-HTTP fallback.
 
-### Retry Logic
-
-On transient failures (timeouts, connection resets, temporary network errors):
-
-1. Up to 3 retries after the initial attempt (4 attempts total).
-2. Full-jitter exponential backoff: `delay = random(0, min(backoffBase * 2^attempt, backoffMax))`.
-3. Permanent errors (DNS failure, TLS handshake failure) are not retried.
+- **Engine:** Chrome/Chromium via chromedp, in a pool of tabs (`-render-tabs`).
+- **TLS:** verification on by default; `-insecure-tls` maps to Chrome's `ignore-certificate-errors`.
+- **User-Agent:** `-user-agent` overrides Chrome's User-Agent header.
+- **Profile:** `-chrome-profile` persistent user data dir; `-headed` shows the window; `-login` for interactive SAML/SSO login.
+- **Redirects:** followed by Chrome; the final URL is scope-checked.
 
 ---
 
@@ -303,7 +286,7 @@ On transient failures (timeouts, connection resets, temporary network errors):
 | Link Name | Visible text (hyperlinks), or the `alt`/`title` attribute (assets) |
 | Selector | CSS-like path identifying the element in the page |
 | Link | The URL that was checked (broken, or every visited link with `-log-all`) |
-| Status Code | HTTP status code or internal error code (1001–1003) |
+| Status Code | HTTP status code or internal error code (1002–1003) |
 | Error message | Human-readable error description |
 
 ### Stats Log

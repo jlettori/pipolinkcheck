@@ -18,8 +18,7 @@ import (
 type Crawler struct {
 	ctx         context.Context  // cancelled to abort the crawl; stops discovery and in-flight requests.
 	cfg         *Config          // holds the crawl configuration.
-	httpClient  *http.Client     // performs HTTP requests with scope and TLS settings applied.
-	browser     *browserRenderer // Chrome renderer used for JavaScript pages (optional).
+	browser     *browserRenderer // Chrome renderer used for every page fetch.
 	rateLimiter *RateLimiter     // throttles requests to the configured rate.
 	resultW     *resultWriter    // writes broken-link records to the CSV output.
 	stats       *Stats           // accumulates crawl counters.
@@ -55,29 +54,28 @@ func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawle
 	c := &Crawler{
 		ctx:         ctx,
 		cfg:         cfg,
-		httpClient:  newHTTPClient(cfg.allowedURL, cfg.excludedURL, cfg.InsecureTLS),
 		rateLimiter: NewRateLimiter(cfg.MaxReqs),
 		stats:       NewStats(),
 		linkCh:      make(chan Link, linkQueueSize),
 		resultCh:    make(chan BrokenLink, resultsQueueSize),
 		procSem:     make(chan struct{}, cfg.Workers*inFlightPerWorker),
 	}
-	if cfg.Render {
-		r, err := newBrowserRenderer(ctx, cfg.ChromeProfile, cfg.Headed, cfg.RenderTabs)
-		if err != nil {
-			log.Printf("failed to start Chrome renderer: %v", err)
-		} else {
-			c.browser = r
-		}
+	// Chrome is the only crawling process: every page is fetched and rendered
+	// through it. A failed startup leaves browser nil; processRendered then
+	// reports each link as broken rather than silently falling back.
+	r, err := newBrowserRenderer(ctx, cfg.ChromeProfile, cfg.Headed, cfg.RenderTabs, cfg.InsecureTLS, cfg.UserAgent)
+	if err != nil {
+		log.Printf("failed to start Chrome renderer: %v", err)
+	} else {
+		c.browser = r
 	}
 	c.resultW = resultW
 	return c
 }
 
-// Close releases the crawler's underlying resources (rate limiter, HTTP connections, result writer).
+// Close releases the crawler's underlying resources (rate limiter, Chrome, result writer).
 func (c *Crawler) Close() {
 	c.rateLimiter.Stop()
-	c.httpClient.CloseIdleConnections()
 	if c.browser != nil {
 		c.browser.Close()
 	}
@@ -215,7 +213,7 @@ func (c *Crawler) processAndDone(link Link) {
 	c.safeProcess(link)
 }
 
-// safeProcess runs process, converting any panic into a recorded broken-link
+// safeProcess runs processRendered, converting any panic into a recorded broken-link
 // error so a single bad page neither crashes the crawl nor deadlocks wg.Wait.
 func (c *Crawler) safeProcess(link Link) {
 	defer func() {
@@ -225,118 +223,7 @@ func (c *Crawler) safeProcess(link Link) {
 		}
 	}()
 
-	c.process(link)
-}
-
-// process fetches a single link, checks its status, and optionally parses its HTML for more links.
-func (c *Crawler) process(link Link) {
-	if c.cfg.Render && c.browser != nil {
-		c.processRendered(link)
-		return
-	}
-
-	// Drop work once cancelled rather than reporting every remaining link as a
-	// failed request, which would flood the CSV with rows caused by the abort.
-	if c.cancelled() {
-		return
-	}
-
-	if c.cfg.Verbose {
-		log.Printf("Crawling: %s", sanitizeLog(link.URL))
-	}
-	method := http.MethodGet
-	if !link.Follow {
-		method = http.MethodHead
-	}
-
-	// With -no-external, out-of-scope links are never requested, so pages on a
-	// sensitive network cannot be made to probe hosts outside the allowed
-	// prefixes merely by referencing them in crawled HTML.
-	if c.cfg.NoExternal && !c.isAllowed(link.URL) {
-		return
-	}
-
-	resp := c.do(link, method)
-	if resp == nil {
-		return
-	}
-
-	// Servers that don't implement HEAD commonly answer 405/501 even though the
-	// resource itself is fine, so verify asset links with GET before declaring them broken.
-	if !link.Follow && (resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented) {
-		drainAndClose(resp)
-		resp = c.do(link, http.MethodGet)
-		if resp == nil {
-			return
-		}
-	}
-
-	// Reading the remainder of the body (capped) and closing lets the transport
-	// return the connection to the idle pool for reuse, so early returns on error
-	// and redirect responses no longer force a fresh TCP/TLS handshake per link.
-	defer drainAndClose(resp)
-
-	mimeType := c.mimeType(resp.Header.Get("Content-Type"))
-
-	if resp.StatusCode == http.StatusTooManyRequests {
-		// Throttled by the origin: back the rate off and stop here. The body of
-		// a 429 is a rate-limit or bot-challenge page rather than site content,
-		// so it must never be counted as a visited resource nor tokenised for
-		// links below, which would enqueue the challenge page's own links.
-		c.reportVisited(link, mimeType, resp.StatusCode)
-		c.rateLimiter.Decrease()
-
-		return
-	}
-	if resp.StatusCode >= 400 {
-		c.reportError(link, mimeType, ErrorCode(resp.StatusCode), statusMessage(ErrorCode(resp.StatusCode)))
-
-		return
-	}
-
-	// A 3xx reaching here is one we deliberately did not follow: the target
-	// landed outside the allowed prefixes, hit an excluded prefix, or the chain
-	// exceeded maxRedirects (see CheckRedirect). That is a scope decision rather
-	// than a fault in the link, so it is skipped silently instead of being
-	// reported as a broken link or parsed as page content.
-	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		c.reportVisited(link, mimeType, resp.StatusCode)
-
-		return
-	}
-
-	c.stats.RecordMime(mimeType)
-	c.reportVisited(link, mimeType, resp.StatusCode)
-
-	if !link.Follow {
-		return
-	}
-
-	if !c.isAllowed(link.URL) {
-		return
-	}
-
-	if mimeType == "text/html" {
-		body := io.LimitReader(resp.Body, maxBodySize)
-		page := NewHTMLPage(c, body, link.URL)
-		page.ExtractLinks()
-	} else if link.SourcePage == "" {
-		c.reportError(link, mimeType, ErrorCode(resp.StatusCode), "initial URL is not an HTML page")
-	}
-}
-
-// drainAndClose discards up to maxDrainSize unread body bytes and closes the
-// body. Net/http can only return a connection to the idle pool for reuse once
-// its body has been read to EOF, so draining before closing avoids a new
-// TCP/TLS handshake for every subsequent link. The cap keeps a large unread
-// body from being downloaded in full just to reuse the connection. A nil resp
-// or body is a no-op.
-func drainAndClose(resp *http.Response) {
-	if resp == nil || resp.Body == nil {
-		return
-	}
-	io.Copy(io.Discard, io.LimitReader(resp.Body, maxDrainSize))
-	resp.Body.Close()
+	c.processRendered(link)
 }
 
 // statusMessage returns a human-readable description for an error code. Defined
@@ -460,15 +347,17 @@ func (c *Crawler) isAllowed(targetURL string) bool {
 	return false
 }
 
-// processRendered is the Chrome-based counterpart of process: it navigates with
-// Chrome (reusing persisted cookies/login) so JavaScript-generated pages and
+// processRendered is the only crawling process: it navigates with Chrome
+// (reusing persisted cookies/login) so JavaScript-generated pages and
 // authenticated intranet content are rendered before links are extracted.
 func (c *Crawler) processRendered(link Link) {
-	if c.browser == nil {
-		c.reportError(link, "", errCodeRequestFailed, "chrome renderer not available")
+	// Drop work once cancelled rather than reporting every remaining link as a
+	// failed request, which would flood the CSV with rows caused by the abort.
+	if c.cancelled() {
 		return
 	}
-	if c.cancelled() {
+	if c.browser == nil {
+		c.reportError(link, "", errCodeRequestFailed, "chrome renderer not available")
 		return
 	}
 
@@ -507,6 +396,13 @@ func (c *Crawler) processRendered(link Link) {
 		return
 	}
 
+	// A redirect that lands outside the allowed prefixes (or on an excluded
+	// one) is a scope decision, not a fault: skip it silently, no CSV row, no
+	// MIME record, and no links parsed from the redirect target.
+	if res.finalURL != "" && res.finalURL != link.URL && !c.isAllowed(res.finalURL) {
+		return
+	}
+
 	c.stats.RecordMime(mimeType)
 	c.reportVisited(link, mimeType, statusCode)
 
@@ -518,7 +414,7 @@ func (c *Crawler) processRendered(link Link) {
 		return
 	}
 
-	if mimeType == "text/html" || strings.Contains(res.body, "<html") {
+	if mimeType == "text/html" {
 		page := NewHTMLPage(c, strings.NewReader(res.body), link.URL)
 		page.ExtractLinks()
 	} else if link.SourcePage == "" {

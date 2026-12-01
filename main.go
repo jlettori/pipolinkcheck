@@ -41,7 +41,7 @@ func main() {
 	defer stop()
 
 	if cfg.Login {
-		renderer, err := newBrowserRenderer(ctx, cfg.ChromeProfile, true, 1)
+		renderer, err := newBrowserRenderer(ctx, cfg.ChromeProfile, true, 1, cfg.InsecureTLS, cfg.UserAgent)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "failed to start Chrome: %v\n", err)
 			os.Exit(1)
@@ -67,7 +67,7 @@ func main() {
 	// SAML/SSO login before the crawl starts. The wait ends automatically once
 	// Chrome lands back inside the crawl scope; pressing Enter still starts the
 	// crawl by hand when completion cannot be detected.
-	if cfg.Render && cfg.Headed && crawler.browser != nil {
+	if cfg.Headed && crawler.browser != nil {
 		waitForLogin(ctx, crawler, cfg)
 	}
 

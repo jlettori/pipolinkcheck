@@ -64,8 +64,10 @@ type browserRenderer struct {
 // newBrowserRenderer starts Chrome with an optional persistent user data dir
 // and a pool of tabs for concurrent navigations. headed=true keeps a visible
 // window so a user can complete a manual login. tabs is clamped to at least one
-// and defaults to defaultRenderTabs when non-positive.
-func newBrowserRenderer(parent context.Context, profile string, headed bool, tabs int) (*browserRenderer, error) {
+// and defaults to defaultRenderTabs when non-positive. insecureTLS maps to
+// Chrome's ignore-certificate-errors flag; a non-empty userAgent overrides
+// Chrome's User-Agent header.
+func newBrowserRenderer(parent context.Context, profile string, headed bool, tabs int, insecureTLS bool, userAgent string) (*browserRenderer, error) {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -86,6 +88,12 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool, tab
 	}
 	if headed {
 		opts = append(opts, chromedp.Flag("headless", false))
+	}
+	if insecureTLS {
+		opts = append(opts, chromedp.Flag("ignore-certificate-errors", true))
+	}
+	if userAgent != "" {
+		opts = append(opts, chromedp.UserAgent(userAgent))
 	}
 	opts = append(opts, chromedp.Flag("disable-gpu", true))
 
@@ -234,6 +242,7 @@ type fetchResult struct {
 	statusCode  int
 	contentType string
 	body        string
+	finalURL    string // URL after any redirects Chrome followed.
 }
 
 // borrowTab returns an idle tab, blocking until one is available. It fails when
@@ -268,7 +277,8 @@ type pageState struct {
 // currentPageState reports the tab's top-level URL and document.readyState.
 func currentPageState(ctx context.Context) (pageState, error) {
 	return chromedp.Run(ctx, chromedp.Evaluate[pageState](
-		`({url: location.href, ready: document.readyState})`))
+		`({url: location.href, ready: document.readyState})`,
+	))
 }
 
 // WaitForLogin navigates to targetURL and blocks until the page has returned to
@@ -357,9 +367,13 @@ func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, e
 
 	status := 0
 	contentType := ""
+	finalURL := targetURL
 	if resp != nil {
 		status = int(resp.Status)
 		contentType = resp.MimeType
+		if resp.URL != "" {
+			finalURL = resp.URL
+		}
 	}
 	if status == 0 {
 		status = http.StatusOK
@@ -384,6 +398,7 @@ func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, e
 		statusCode:  status,
 		contentType: contentType,
 		body:        html,
+		finalURL:    finalURL,
 	}, nil
 }
 
