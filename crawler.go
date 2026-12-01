@@ -16,12 +16,13 @@ import (
 
 // Crawler manages the state, concurrency, and rate limiting of the crawl.
 type Crawler struct {
-	ctx         context.Context  // cancelled to abort the crawl; stops discovery and in-flight requests.
-	cfg         *Config          // holds the crawl configuration.
-	browser     *browserRenderer // Chrome renderer used for every page fetch.
-	rateLimiter *RateLimiter     // throttles requests to the configured rate.
-	resultW     *resultWriter    // writes broken-link records to the CSV output.
-	stats       *Stats           // accumulates crawl counters.
+	ctx          context.Context  // cancelled to abort the crawl; stops discovery and in-flight requests.
+	cfg          *Config          // holds the crawl configuration.
+	browser      *browserRenderer // Chrome renderer used for every page fetch.
+	browserOwned bool             // true when this crawler owns browser and must close it.
+	rateLimiter  *RateLimiter     // throttles requests to the configured rate.
+	resultW      *resultWriter    // writes broken-link records to the CSV output.
+	stats        *Stats           // accumulates crawl counters.
 
 	visited      sync.Map        // tracks URLs that have already been enqueued.
 	visitedCount atomic.Int64    // number of unique links enqueued.
@@ -47,10 +48,34 @@ type Link struct {
 // no further links are discovered and in-flight requests are cancelled.
 // Crawler.Close closes resultW; the caller must not close it separately.
 func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawler {
+	c := newCrawler(ctx, cfg, resultW)
+	// Chrome is the only crawling process: every page is fetched and rendered
+	// through it. A failed startup leaves browser nil; processRendered then
+	// reports each link as broken rather than silently falling back.
+	r, err := newBrowserRenderer(c.requestContext(), cfg.ChromeProfile, cfg.Headed, cfg.RenderTabs, cfg.InsecureTLS, cfg.UserAgent)
+	if err != nil {
+		log.Printf("failed to start Chrome renderer: %v", err)
+	} else {
+		c.browser = r
+		c.browserOwned = true
+	}
+	return c
+}
+
+// NewCrawlerWithBrowser creates a Crawler that uses the provided shared Chrome
+// renderer. Crawler.Close does NOT close browser; the caller retains ownership.
+func NewCrawlerWithBrowser(ctx context.Context, cfg *Config, resultW *resultWriter, browser *browserRenderer) *Crawler {
+	c := newCrawler(ctx, cfg, resultW)
+	c.browser = browser
+	c.browserOwned = false
+	return c
+}
+
+// newCrawler builds a Crawler with everything but the browser.
+func newCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawler {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-
 	c := &Crawler{
 		ctx:         ctx,
 		cfg:         cfg,
@@ -60,15 +85,6 @@ func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawle
 		resultCh:    make(chan BrokenLink, resultsQueueSize),
 		procSem:     make(chan struct{}, cfg.Workers*inFlightPerWorker),
 	}
-	// Chrome is the only crawling process: every page is fetched and rendered
-	// through it. A failed startup leaves browser nil; processRendered then
-	// reports each link as broken rather than silently falling back.
-	r, err := newBrowserRenderer(ctx, cfg.ChromeProfile, cfg.Headed, cfg.RenderTabs, cfg.InsecureTLS, cfg.UserAgent)
-	if err != nil {
-		log.Printf("failed to start Chrome renderer: %v", err)
-	} else {
-		c.browser = r
-	}
 	c.resultW = resultW
 	return c
 }
@@ -76,7 +92,7 @@ func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawle
 // Close releases the crawler's underlying resources (rate limiter, Chrome, result writer).
 func (c *Crawler) Close() {
 	c.rateLimiter.Stop()
-	if c.browser != nil {
+	if c.browser != nil && c.browserOwned {
 		c.browser.Close()
 	}
 	if err := c.resultW.Close(); err != nil {

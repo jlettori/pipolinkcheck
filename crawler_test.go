@@ -15,33 +15,49 @@ import (
 	"time"
 )
 
+// sharedTestBrowser is a single Chrome shared across the whole test suite,
+// started once in TestMain. Tests run in parallel against it; each Crawler
+// reuses it without owning/closing it.
+var sharedTestBrowser *browserRenderer
+
+func TestMain(m *testing.M) {
+	profile, err := os.MkdirTemp("", "pipolinkcheck-test-profile-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "could not create shared Chrome profile: %v\n", err)
+		os.Exit(1)
+	}
+	b, err := newBrowserRenderer(context.Background(), profile, false, defaultRenderTabs, false, "")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "could not start shared Chrome: %v\n", err)
+		os.RemoveAll(profile)
+		os.Exit(1)
+	}
+	b.wait = 0 // tests use static pages; skip the JavaScript-settle wait
+	sharedTestBrowser = b
+
+	code := m.Run()
+
+	b.Close()
+	os.RemoveAll(profile)
+	os.Exit(code)
+}
+
 // mustNewCrawler creates a Crawler for tests, failing the test if construction fails.
 func mustNewCrawler(t *testing.T, cfg *Config) *Crawler {
 	t.Helper()
+	t.Parallel()
 	rw, err := newResultWriter(cfg.OutputFile)
 	if err != nil {
 		t.Fatalf("newResultWriter() unexpected error: %v", err)
 	}
-	// Isolate each test in a throwaway Chrome profile; never touch a real one.
-	cfg.ChromeProfile = t.TempDir()
-	c := NewCrawler(t.Context(), cfg, rw)
-	// Test pages are static; skip the JavaScript-settle wait for speed.
-	if c.browser != nil {
-		c.browser.wait = 0
-	}
-	return c
+	// Reuse the one shared Chrome; Crawler.Close won't tear it down.
+	return NewCrawlerWithBrowser(t.Context(), cfg, rw, sharedTestBrowser)
 }
 
-// mustNewBrowser starts a Chrome renderer for tests, failing on error.
+// mustNewBrowser returns the shared Chrome renderer for tests.
 func mustNewBrowser(t *testing.T) *browserRenderer {
 	t.Helper()
-	r, err := newBrowserRenderer(t.Context(), t.TempDir(), false, 1, false, "")
-	if err != nil {
-		t.Fatalf("newBrowserRenderer() unexpected error: %v", err)
-	}
-	r.wait = 0
-	t.Cleanup(r.Close)
-	return r
+	return sharedTestBrowser
 }
 
 func TestNewCrawler(t *testing.T) {
@@ -1007,7 +1023,7 @@ func TestRunAbortsCleanlyOnCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := NewCrawler(ctx, cfg, rw)
+	c := NewCrawlerWithBrowser(ctx, cfg, rw, sharedTestBrowser)
 
 	// Cancel once the crawl is genuinely in flight.
 	go func() {
@@ -1069,7 +1085,7 @@ func TestProcessAfterCancellationReportsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := NewCrawler(ctx, cfg, rw)
+	c := NewCrawlerWithBrowser(ctx, cfg, rw, sharedTestBrowser)
 	defer c.Close()
 
 	c.processRendered(Link{URL: server.URL + "/missing", Follow: true})
@@ -1102,7 +1118,7 @@ func TestEnqueueLinkUnblocksOnCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := NewCrawler(ctx, cfg, rw)
+	c := NewCrawlerWithBrowser(ctx, cfg, rw, sharedTestBrowser)
 	defer c.Close()
 
 	// Fill the queue so the enqueue below has nowhere to go and must block.
