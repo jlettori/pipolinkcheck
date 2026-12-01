@@ -151,14 +151,8 @@ func TestFetchWithGroupExtractsValueFromRenderedPage(t *testing.T) {
 	}))
 	defer server.Close()
 
-	// A throwaway profile avoids killExistingChrome terminating the shared test
-	// browser; grouping is passed per call, so no state is shared with it.
-	b, err := newBrowserRenderer(t.Context(), "", false, 1, false, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	b.wait = 0
-	defer b.Close()
+	// Grouping is passed per call, so the shared renderer needs no group state.
+	b := mustNewBrowser(t)
 
 	matcher := regexp.MustCompile(`(?i)client\s+(\w+)`)
 	res, err := b.FetchWithGroup(server.URL, true, "#client", matcher)
