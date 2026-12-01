@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/chromedp/chromedp"
 )
 
 // sharedTestBrowser is a single Chrome shared across the whole test suite,
@@ -26,7 +28,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "could not create shared Chrome profile: %v\n", err)
 		os.Exit(1)
 	}
-	b, err := newBrowserRenderer(context.Background(), profile, false, defaultRenderTabs, false, "")
+	// Linux CI runners disable unprivileged user namespaces, which makes
+	// Chrome's sandbox abort at startup. Tests only visit local httptest
+	// servers, so disable the sandbox here; production crawls keep it.
+	b, err := newBrowserRenderer(context.Background(), profile, false, defaultRenderTabs, false, "", chromedp.NoSandbox)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "could not start shared Chrome: %v\n", err)
 		os.RemoveAll(profile)

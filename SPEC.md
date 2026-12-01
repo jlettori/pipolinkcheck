@@ -142,7 +142,7 @@ type BrokenLink struct {
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `newBrowserRenderer` | `func newBrowserRenderer(parent context.Context, profile string, headed bool, tabs int, insecureTLS bool, userAgent string) (*browserRenderer, error)` | Starts Chrome with an optional persistent profile and a pool of tabs for concurrent navigations. |
+| `newBrowserRenderer` | `func newBrowserRenderer(parent context.Context, profile string, headed bool, tabs int, insecureTLS bool, userAgent string, extraOpts ...chromedp.ExecAllocatorOption) (*browserRenderer, error)` | Starts Chrome with an optional persistent profile and a pool of tabs for concurrent navigations; `extraOpts` are appended to the allocator options (the test harness passes `chromedp.NoSandbox` on Linux CI). |
 | `(*browserRenderer).Fetch` | `func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, error)` | Navigates Chrome and returns the status, content type, and rendered HTML. |
 | `(*browserRenderer).WaitForLogin` | `func (r *browserRenderer) WaitForLogin(ctx context.Context, targetURL string, inScope func(string) bool) error` | Opens `targetURL` and blocks until the page is back in scope and settled, detecting the end of a SAML/SSO login. |
 | `(*browserRenderer).Close` | `func (r *browserRenderer) Close()` | Saves the login, then releases the browser process gracefully. |

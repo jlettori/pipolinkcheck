@@ -69,8 +69,10 @@ type browserRenderer struct {
 // window so a user can complete a manual login. tabs is clamped to at least one
 // and defaults to defaultRenderTabs when non-positive. insecureTLS maps to
 // Chrome's ignore-certificate-errors flag; a non-empty userAgent overrides
-// Chrome's User-Agent header.
-func newBrowserRenderer(parent context.Context, profile string, headed bool, tabs int, insecureTLS bool, userAgent string) (*browserRenderer, error) {
+// Chrome's User-Agent header. extraOpts are appended to the allocator options,
+// letting callers such as the test harness override environment-specific
+// defaults (e.g. chromedp.NoSandbox on Linux CI runners).
+func newBrowserRenderer(parent context.Context, profile string, headed bool, tabs int, insecureTLS bool, userAgent string, extraOpts ...chromedp.ExecAllocatorOption) (*browserRenderer, error) {
 	if parent == nil {
 		parent = context.Background()
 	}
@@ -99,6 +101,7 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool, tab
 		opts = append(opts, chromedp.UserAgent(userAgent))
 	}
 	opts = append(opts, chromedp.Flag("disable-gpu", true))
+	opts = append(opts, extraOpts...)
 
 	allocCtx, allocCancel := chromedp.NewExecAllocator(parent, opts...)
 	primaryCtx, primaryCancel := chromedp.NewContext(allocCtx)
