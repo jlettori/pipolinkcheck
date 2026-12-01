@@ -14,7 +14,7 @@ func TestNewRateLimiter(t *testing.T) {
 	rl.Stop()
 }
 
-func TestNewRateLimiter_DefaultsToOne(t *testing.T) {
+func TestNewRateLimiter_ClampsToMin(t *testing.T) {
 	t.Run("zero", func(t *testing.T) {
 		rl := NewRateLimiter(0)
 		if rl == nil {

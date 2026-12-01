@@ -17,29 +17,36 @@ import (
 	"unicode"
 )
 
+// Defaults and bounds used to configure a crawl.
 const (
-	appPrefix         = "pipolinkcheck"                                  // appPrefix is the application name, used in default filenames.
-	defaultBaseURL    = "https://example.com/"                           // defaultBaseURL is the base URL used when none is provided.
-	defaultUserAgent  = "Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)" // defaultUserAgent is sent with every HTTP request.
-	linkQueueSize     = 10000                                            // linkQueueSize is the buffered size of the discovered-link channel.
-	resultsQueueSize  = 100                                              // resultsQueueSize is the buffered size of the broken-link channel.
-	minWorkers        = 2                                                // minWorkers is the minimum number of crawl worker goroutines.
-	maxWorkers        = 16                                               // maxWorkers is the maximum number of crawl worker goroutines.
-	inFlightPerWorker = 4                                                // inFlightPerWorker bounds how many links each worker may process concurrently.
-	defaultRenderTabs = 2                                                // defaultRenderTabs is the default number of Chrome tabs rendering pages concurrently.
-	maxRenderTabs     = 16                                               // maxRenderTabs is the maximum number of Chrome tabs rendering pages concurrently.
-	minReqsPerSecond  = 2                                                // minReqsPerSecond is the lowest permitted requests-per-second rate.
-	maxReqsPerSecond  = 20                                               // maxReqsPerSecond is the highest permitted requests-per-second rate.
-	defaultMaxLinks   = 100000                                           // defaultMaxLinks bounds the number of unique links crawled.
-	flushInterval     = 500 * time.Millisecond                           // flushInterval is how often buffered CSV results are flushed.
-	csvSeparator      = ';'                                              // csvSeparator separates fields in the output CSV file.
+	appPrefix        = "pipolinkcheck"
+	defaultBaseURL   = "https://example.com/"
+	defaultUserAgent = "Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)"
+	defaultMaxLinks  = 100000
+
+	linkQueueSize    = 10000
+	resultsQueueSize = 100
+	flushInterval    = 500 * time.Millisecond
+	csvSeparator     = ';'
+
+	minWorkers        = 2
+	maxWorkers        = 16
+	inFlightPerWorker = 4
+
+	defaultRenderTabs = 2
+	maxRenderTabs     = 16
+
+	minReqsPerSecond = 2
+	maxReqsPerSecond = 20
 )
 
 var errInvalidBaseURL = errors.New("invalid base URL")
 
+// tagMap maps link-bearing HTML tags to the attributes holding their URL and
+// optional display name.
 var tagMap = map[string]struct {
-	urlAttr  string // urlAttr is the attribute holding the element's URL.
-	nameAttr string // nameAttr is the attribute holding the element's link text.
+	urlAttr  string
+	nameAttr string
 }{
 	"a":      {urlAttr: "href", nameAttr: "title"},
 	"img":    {urlAttr: "src", nameAttr: "alt"},
@@ -128,7 +135,8 @@ func printUsage() {
 	fs.Usage()
 }
 
-// NewConfigWithOptions creates and returns a new Config initialized with the provided values.
+// NewConfigWithOptions validates cfg, applies defaults, stores the parsed
+// scope prefixes, and returns cfg for embedding in another Go program.
 func NewConfigWithOptions(cfg *Config) (*Config, error) {
 	baseURL, err := url.Parse(cfg.BaseURL)
 	if err != nil {

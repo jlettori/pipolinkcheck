@@ -76,6 +76,9 @@ type Config struct {
 }
 ```
 
+`NewConfigWithOptions` validates and normalises `cfg` in place, adds defaults,
+and populates the private parsed prefix lists `allowedURL` and `excludedURL`.
+
 ### `Link`
 
 A discovered URL awaiting fetch.
@@ -123,7 +126,8 @@ type BrokenLink struct {
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `NewCrawler` | `func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawler` | Initialises a `Crawler` with the given context, config, and result writer. |
+| `NewCrawler` | `func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawler` | Initialises a `Crawler` with the given context, config, and result writer, starting a dedicated Chrome renderer. |
+| `NewCrawlerWithBrowser` | `func NewCrawlerWithBrowser(ctx context.Context, cfg *Config, resultW *resultWriter, browser *browserRenderer) *Crawler` | Initialises a `Crawler` that reuses a caller-owned Chrome renderer; `Close` does not close that renderer. |
 | `(*Crawler).Run` | `func (c *Crawler) Run() error` | Starts workers, seeds the base URL, blocks until the crawl completes; returns the context error if aborted. |
 | `(*Crawler).Close` | `func (c *Crawler) Close()` | Releases crawler resources (stops rate limiter, closes the browser and result writer). |
 
@@ -170,6 +174,7 @@ type BrokenLink struct {
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
+| `newResultWriter` | `func newResultWriter(filename string) (*resultWriter, error)` | Creates the CSV file, writes the BOM and header, and starts the periodic flush goroutine. |
 | `(*resultWriter).writeBrokenLink` | `func (rw *resultWriter) writeBrokenLink(bl BrokenLink)` | Formats and buffers a CSV row. |
 | `(*resultWriter).Err` | `func (rw *resultWriter) Err() error` | Returns the first write/flush/close error. |
 | `(*resultWriter).Close` | `func (rw *resultWriter) Close() error` | Flushes remaining rows, closes the file. |
@@ -187,6 +192,10 @@ type BrokenLink struct {
 | `maxRenderTabs` | `16` | Maximum number of concurrent Chrome rendering tabs |
 | `loginPollInterval` | `500ms` | How often the login wait checks the active page |
 | `loginSettleDelay` | `1s` | How long an in-scope page must stay loaded before the crawl starts |
+| `renderSettleDelay` | `1500ms` | How long rendering waits for JavaScript before the HTML is read |
+| `sessionCookieTTL` | `30 days` | Expiry given to session cookies so a manual login survives the next run |
+| `cookieSaveInterval` | `15s` | Minimum interval between cookie saves during a crawl |
+| `shutdownTimeout` | `10s` | Upper bound for a graceful Chrome shutdown |
 | `minReqsPerSecond` | `2` | Minimum requests-per-second rate |
 | `maxReqsPerSecond` | `20` | Maximum requests-per-second rate |
 | `defaultMaxLinks` | `100000` | Default bound on unique crawled links |
@@ -291,7 +300,7 @@ Every page is fetched and rendered through Chrome. `processRendered` is the only
 
 ### Stats Log
 
-- **Path:** `<output>.log`
+- **Path:** the output CSV path with its extension replaced by `.log` (e.g. `out.csv` → `out.log`)
 - Contains:
   - Visited resources grouped by MIME type.
   - Total number of enqueued links.
@@ -307,4 +316,4 @@ Every page is fetched and rendered through Chrome. `processRendered` is the only
 | CSV formula injection prevention | `result.go` | Cells whose first non-space character is `=`, `+`, `-`, or `@` are prefixed with a single quote. |
 | Log sanitisation | `crawler.go` | Control characters (CR, LF, bytes < 0x20) are replaced with `_`. |
 | Scope protection | `http.go` | Exact host matching prevents look-alike domain bypasses. |
-| Scheme filtering | `crawler.go` | Only `http` and `https` URLs are followed; `mailto:`, `javascript:`, `tel:`, etc. are discarded. |
+| Scheme filtering | `config.go`, `htmlpage.go` | The base URL must use `http`/`https`, and discovered links with any other scheme (`mailto:`, `javascript:`, `tel:`, etc.) are discarded. |

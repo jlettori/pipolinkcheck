@@ -50,7 +50,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "failed to open base URL: %v\n", err)
 		}
 		fmt.Fprintln(os.Stderr, "Chrome opened. Complete login, then press Enter to save and close.")
-		bufio.NewReader(os.Stdin).ReadString('\n')
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
 		renderer.Close()
 		os.Exit(0)
 	}

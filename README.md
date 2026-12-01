@@ -15,14 +15,22 @@ Works with any website — audit your site's links (see [example.com](https://ex
 
 ## Installation
 
-Build the binary (requires **Go 1.26+**):
+Install the latest released version with `go install`:
 
 ```bash
-go build .
+go install github.com/jlettori/pipolinkcheck@latest
 ```
 
-The resulting `pipolinkcheck` binary is ready to use. You can also build it
-with `make build`.
+The binary is installed to `$GOBIN`, or to `$GOPATH/bin` when `GOBIN` is unset;
+make sure that directory is on your `PATH`.
+
+To build from source instead (requires **Go 1.26+**):
+
+```bash
+git clone https://github.com/jlettori/pipolinkcheck.git
+cd pipolinkcheck
+make build
+```
 
 ## Antivirus false positives
 
@@ -62,23 +70,41 @@ Run `pipolinkcheck -h` to see the full list of options:
 ```
 Usage: pipolinkcheck [options]
 
+Version: dev
+
 Options:
-  -base <url>             Base URL to start crawling from (default "https://example.com/")
-  -allowed <csv>          Comma-separated list of allowed URL prefixes
-  -excluded <csv>         Comma-separated list of excluded URL prefixes
-  -maxreqs <n>            Maximum requests per second (default 20, clamped to 2-20)
-  -maxlinks <n>           Maximum number of unique links to crawl (default 100000)
-  -workers <n>            Number of parallel workers (default 0: auto-computed from CPUs, clamped to 2-16)
-  -output <path>          Output CSV file path
-  -user-agent <s>         User-Agent header sent with every request
-  -verbose                detailed logging output for debugging and monitoring (default true)
-  -log-all                log every visited link in the CSV result, not only broken ones
-  -insecure-tls           skips TLS certificate verification (not recommended)
-  -no-external            skips checking links outside the allowed prefixes
-  -render-tabs <n>        Number of Chrome tabs used concurrently (default 2)
-  -chrome-profile <dir>   Chrome user data directory for persistent cookies/login
-  -headed                 show the Chrome window (use for manual SAML/login)
-  -login                  open Chrome to the base URL for manual login, then exit
+  -allowed string
+    	Comma-separated list of allowed URL prefixes
+  -base string
+    	Base URL to start crawling from (default "https://example.com/")
+  -chrome-profile string
+    	Chrome user data directory for persistent cookies/login
+  -excluded string
+    	Comma-separated list of excluded URL prefixes
+  -headed
+    	show Chrome window (use for manual SAML/login)
+  -insecure-tls
+    	skips TLS certificate verification (not recommended)
+  -log-all
+    	log every visited link in the CSV result, not only broken ones
+  -login
+    	open Chrome to the base URL for manual login, then exit
+  -maxlinks int
+    	Maximum number of unique links to crawl (0 for default) (default 100000)
+  -maxreqs int
+    	Maximum requests per second (default 20)
+  -no-external
+    	skips checking links outside the allowed prefixes
+  -output string
+    	Output CSV file path
+  -render-tabs int
+    	Number of Chrome tabs used concurrently (0 for default 2) (default 2)
+  -user-agent string
+    	User-Agent header sent with every request (default "Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)")
+  -verbose
+    	detailed logging output for debugging and monitoring purposes (default true)
+  -workers int
+    	Number of parallel workers (0 for auto-compute based on CPUs)
 ```
 
 ## Options

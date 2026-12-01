@@ -33,6 +33,9 @@ const (
 	// before the login is considered complete. It keeps an intermediate
 	// redirect within the site from starting the crawl too early.
 	loginSettleDelay = time.Second
+	// renderSettleDelay is how long a rendered page is given for JavaScript to
+	// settle before its HTML is read for links.
+	renderSettleDelay = 1500 * time.Millisecond
 )
 
 // browserTab is one Chrome tab. Each tab has its own chromedp context: a
@@ -114,7 +117,7 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool, tab
 		alloc:   allocCancel,
 		profile: profile,
 		done:    make(chan struct{}),
-		wait:    1500 * time.Millisecond,
+		wait:    renderSettleDelay,
 	}
 	r.tabs <- r.primary
 

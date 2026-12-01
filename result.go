@@ -112,12 +112,12 @@ func sanitizeCSVCell(s string) string {
 		return ""
 	}
 
-	first := s[0]
-	if trimmed := strings.TrimLeft(s, " "); trimmed != "" {
-		first = trimmed[0]
+	trimmed := strings.TrimLeft(s, " ")
+	if trimmed == "" {
+		return s
 	}
 
-	switch first {
+	switch trimmed[0] {
 	case '=', '+', '-', '@':
 		return "'" + s
 	}

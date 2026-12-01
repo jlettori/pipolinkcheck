@@ -76,17 +76,16 @@ func newCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawle
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	c := &Crawler{
+	return &Crawler{
 		ctx:         ctx,
 		cfg:         cfg,
 		rateLimiter: NewRateLimiter(cfg.MaxReqs),
+		resultW:     resultW,
 		stats:       NewStats(),
 		linkCh:      make(chan Link, linkQueueSize),
 		resultCh:    make(chan BrokenLink, resultsQueueSize),
 		procSem:     make(chan struct{}, cfg.Workers*inFlightPerWorker),
 	}
-	c.resultW = resultW
-	return c
 }
 
 // Close releases the crawler's underlying resources (rate limiter, Chrome, result writer).
@@ -141,7 +140,9 @@ func (c *Crawler) Run() error {
 	}
 
 	c.stats.Print(io.MultiWriter(os.Stdout, logFile))
-	logFile.Close()
+	if err := logFile.Close(); err != nil {
+		log.Printf("failed to close stats log file: %v", err)
+	}
 
 	return c.requestContext().Err()
 }
