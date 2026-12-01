@@ -37,14 +37,19 @@ jobs:
         run: make test
 
       - name: Race detector
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && matrix.go == 'stable'
         run: make race
 
+      # Every matrix job uploads its own coverage.out. Codecov merges the
+      # reports for this commit, so platform-specific code paths are counted
+      # even though they only run on one OS/Go combination.
       - name: Upload coverage to Codecov
-        if: matrix.os == 'ubuntu-latest'
         uses: codecov/codecov-action@v7
         with:
+          files: ./coverage.out
+          flags: ${{ matrix.os }}-${{ matrix.go }}
           fail_ci_if_error: false
+          verbose: true
 
       - name: Build
         run: go build .
