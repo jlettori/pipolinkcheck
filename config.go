@@ -22,10 +22,13 @@ const (
 	appPrefix        = "pipolinkcheck"
 	defaultBaseURL   = "https://example.com/"
 	defaultUserAgent = "Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)"
-	defaultMaxLinks  = 100000
+	// Large sites (e.g. enterprise intranets) easily exceed a few hundred
+	// thousand URLs, so the cap and queues are sized well beyond that while
+	// still bounding memory use.
+	defaultMaxLinks = 1_000_000
 
-	linkQueueSize    = 10000
-	resultsQueueSize = 100
+	linkQueueSize    = 50_000
+	resultsQueueSize = 1_000
 	flushInterval    = 500 * time.Millisecond
 	csvSeparator     = ';'
 
@@ -33,7 +36,7 @@ const (
 	maxWorkers        = 16
 	inFlightPerWorker = 4
 
-	defaultRenderTabs = 2
+	defaultRenderTabs = 4
 	maxRenderTabs     = 16
 
 	minReqsPerSecond = 2
@@ -121,7 +124,7 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs.BoolVar(&cfg.LogAll, "log-all", false, "log every visited link in the CSV result, not only broken ones")
 	fs.BoolVar(&cfg.InsecureTLS, "insecure-tls", false, "skips TLS certificate verification (not recommended)")
 	fs.BoolVar(&cfg.NoExternal, "no-external", false, "skips checking links outside the allowed prefixes")
-	fs.IntVar(&cfg.RenderTabs, "render-tabs", defaultRenderTabs, "Number of Chrome tabs used concurrently (0 for default 2)")
+	fs.IntVar(&cfg.RenderTabs, "render-tabs", defaultRenderTabs, fmt.Sprintf("Number of Chrome tabs used concurrently (0 for default %d)", defaultRenderTabs))
 	fs.StringVar(&cfg.ChromeProfile, "chrome-profile", "", "Chrome user data directory for persistent cookies/login")
 	fs.BoolVar(&cfg.Headed, "headed", false, "show Chrome window (use for manual SAML/login)")
 	fs.BoolVar(&cfg.Login, "login", false, "open Chrome to the base URL for manual login, then exit")

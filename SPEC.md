@@ -17,14 +17,14 @@ A concurrent website crawler that discovers and reports broken links. It follows
 | `-excluded` | string | *(empty)* | Comma-separated excluded URL prefixes |
 | `-maxreqs` | int | `20` | Maximum requests per second (clamped to [2, 20]) |
 | `-workers` | int | `0` (auto) | Worker goroutines (auto: `NumCPU - 1`, clamped to [2, 16]) |
-| `-maxlinks` | int | `100000` | Maximum unique links to crawl |
+| `-maxlinks` | int | `1000000` | Maximum unique links to crawl |
 | `-output` | string | *(derived from URL)* | Output CSV file path |
 | `-user-agent` | string | `Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)` | User-Agent header |
 | `-verbose` | bool | `true` | Enable detailed logging |
 | `-log-all` | bool | `false` | Log every visited link in the CSV result, not only broken ones; does not modify `.log` |
 | `-insecure-tls` | bool | `false` | Skip TLS certificate verification (Chrome `ignore-certificate-errors`) |
 | `-no-external` | bool | `false` | Skip links outside allowed URL prefixes |
-| `-render-tabs` | int | `2` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 2) |
+| `-render-tabs` | int | `4` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 4) |
 | `-chrome-profile` | string | *(auto-detected)* | Chrome user data directory for persistent cookies/login |
 | `-headed` | bool | `false` | Show the Chrome window (for manual SAML/login) |
 | `-login` | bool | `false` | Open Chrome at the base URL for manual login, then exit |
@@ -188,7 +188,7 @@ type BrokenLink struct {
 | `minWorkers` | `2` | Minimum crawl worker goroutines |
 | `maxWorkers` | `16` | Maximum crawl worker goroutines |
 | `inFlightPerWorker` | `4` | Concurrent link-processing slots per worker |
-| `defaultRenderTabs` | `2` | Default number of concurrent Chrome rendering tabs |
+| `defaultRenderTabs` | `4` | Default number of concurrent Chrome rendering tabs |
 | `maxRenderTabs` | `16` | Maximum number of concurrent Chrome rendering tabs |
 | `loginPollInterval` | `500ms` | How often the login wait checks the active page |
 | `loginSettleDelay` | `1s` | How long an in-scope page must stay loaded before the crawl starts |
@@ -198,9 +198,9 @@ type BrokenLink struct {
 | `shutdownTimeout` | `10s` | Upper bound for a graceful Chrome shutdown |
 | `minReqsPerSecond` | `2` | Minimum requests-per-second rate |
 | `maxReqsPerSecond` | `20` | Maximum requests-per-second rate |
-| `defaultMaxLinks` | `100000` | Default bound on unique crawled links |
-| `linkQueueSize` | `10000` | Buffered channel capacity for discovered links |
-| `resultsQueueSize` | `100` | Buffered channel capacity for broken links |
+| `defaultMaxLinks` | `1000000` | Default bound on unique crawled links |
+| `linkQueueSize` | `50000` | Buffered channel capacity for discovered links |
+| `resultsQueueSize` | `1000` | Buffered channel capacity for broken links |
 | `flushInterval` | `500ms` | CSV buffer flush interval |
 | `csvSeparator` | `;` | CSV field delimiter |
 | `maxSelectorClasses` | `3` | Maximum CSS classes in selector path |

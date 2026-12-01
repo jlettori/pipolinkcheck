@@ -90,7 +90,7 @@ Options:
   -login
     	open Chrome to the base URL for manual login, then exit
   -maxlinks int
-    	Maximum number of unique links to crawl (0 for default) (default 100000)
+    	Maximum number of unique links to crawl (0 for default) (default 1000000)
   -maxreqs int
     	Maximum requests per second (default 20)
   -no-external
@@ -98,7 +98,7 @@ Options:
   -output string
     	Output CSV file path
   -render-tabs int
-    	Number of Chrome tabs used concurrently (0 for default 2) (default 2)
+    	Number of Chrome tabs used concurrently (0 for default 4) (default 4)
   -user-agent string
     	User-Agent header sent with every request (default "Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)")
   -verbose
@@ -115,7 +115,7 @@ Options:
 | `-allowed` | *root URL* | Comma-separated URL prefixes the crawler is allowed to visit; root-relative entries (e.g. `/docs`) are resolved against `-base` |
 | `-excluded` | *(none)* | Comma-separated URL prefixes to skip; root-relative entries (e.g. `/admin`) are resolved against `-base` |
 | `-maxreqs` | `20` | Maximum requests per second (automatically clamped to 2–20) |
-| `-maxlinks` | `100000` | Maximum number of unique links to crawl before discovery stops (bounds memory usage) |
+| `-maxlinks` | `1000000` | Maximum number of unique links to crawl before discovery stops (bounds memory usage) |
 | `-workers` | `0` | Number of parallel workers (`0` auto-computes from CPU count; clamped to 2–16) |
 | `-output` | *derived from URL* | Output CSV file path (e.g. `pipolinkcheck-www.example.com.csv`) |
 | `-user-agent` | `Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)` | User-Agent header sent with each request |
@@ -123,7 +123,7 @@ Options:
 | `-log-all` | `false` | Write every visited link to the CSV result, not only broken ones; the `.log` stats file is unchanged |
 | `-insecure-tls` | `false` | Skip TLS certificate verification (only for self-signed sites; not recommended) |
 | `-no-external` | `false` | Skip checking links outside the allowed prefixes |
-| `-render-tabs` | `2` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 2) |
+| `-render-tabs` | `4` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 4) |
 | `-chrome-profile` | *auto-detected* | Chrome user data directory used to persist cookies/login |
 | `-headed` | `false` | Show the Chrome window (use for manual SAML/login) |
 | `-login` | `false` | Open Chrome at the base URL for manual login, then exit |
@@ -219,14 +219,16 @@ are safe to pass.
 
 ### Bound the number of crawled links
 
-To keep memory usage bounded on very large sites, the crawler stops discovering
-new links once it has queued `-maxlinks` unique URLs (100000 by default):
+To keep memory usage bounded, the crawler stops discovering new links once it
+has queued `-maxlinks` unique URLs (1000000 by default — enough for large
+enterprise sites):
 
 ```bash
 pipolinkcheck -base https://example.com -maxlinks 50000
 ```
 
-Pass a larger value (or rely on the default) for extensive sites.
+Lower the value to make a quick pass over a big site, or raise it for a full
+inventory.
 
 ### Choose the output file
 
@@ -304,10 +306,11 @@ Rendering is slower than a plain HTTP fetch because each page waits for
 JavaScript to settle.
 
 Pages are rendered in several tabs at once: `-render-tabs` controls how many
-(default 2). Raise it to speed up rendering at the cost of more CPU and memory:
+(default 4, up to 16). Raise it to speed up rendering at the cost of more CPU
+and memory:
 
 ```bash
-pipolinkcheck -base https://intranet.example -render-tabs 4
+pipolinkcheck -base https://intranet.example -render-tabs 8
 ```
 
 All tabs open in the same Chrome window and share the same browser profile and
