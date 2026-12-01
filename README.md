@@ -387,4 +387,5 @@ make clean     # remove build artifacts
 The project includes unit tests for the crawler, config, result writer,
 stats, HTTP layer, HTML parsing, and verification helpers. CI runs the test
 suite (with coverage uploaded to Codecov) and the race detector on Linux, and
-builds binaries for Linux, macOS, and Windows.
+builds binaries for Linux and Windows. Release builds additionally publish a
+macOS binary via GoReleaser.
