@@ -439,8 +439,16 @@ func (r *browserRenderer) fetchWithContext(ctx context.Context, targetURL string
 		}
 		// The selector is evaluated on the already-rendered page, so no extra
 		// navigation is needed and the group reflects JavaScript-generated text.
+		//
+		// AtLeast(0) requires chromedp to report "no match" instead of polling
+		// for the element: a query defaults to expecting one node and would
+		// otherwise retry until the fetch timeout, turning every page that
+		// legitimately lacks the selector (error pages, external pages) into a
+		// 30-second stall that fails the fetch and lands in the CSV as a broken
+		// link. The page settled above, so an absent element means "no group",
+		// which is the documented outcome for an unmatched page.
 		if groupSelector != "" && groupMatcher != nil {
-			if text, err := chromedp.Run(tabCtx, chromedp.TextContent(chromedp.CSS(groupSelector))); err == nil {
+			if text, err := chromedp.Run(tabCtx, chromedp.TextContent(chromedp.CSS(groupSelector), chromedp.AtLeast(0))); err == nil {
 				group = groupFromText(text, groupMatcher)
 			}
 		}

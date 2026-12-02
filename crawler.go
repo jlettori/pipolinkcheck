@@ -399,7 +399,14 @@ func (c *Crawler) processRendered(link Link) {
 		return
 	}
 
-	link.Group = res.group
+	// The fetched page's own group takes over only when it defines one;
+	// error pages and other pages without the group element must not wipe the
+	// group inherited from the source page, or a broken link would be reported
+	// and counted under the empty group while its "Links enqueued" row sits
+	// under the source page's group.
+	if res.group != "" {
+		link.Group = res.group
+	}
 	mimeType := c.mimeType(res.contentType)
 	statusCode := res.statusCode
 	if statusCode == http.StatusTooManyRequests {

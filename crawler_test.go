@@ -585,6 +585,72 @@ func TestRunWithGroupingWritesGroupedCSVAndSummary(t *testing.T) {
 	}
 }
 
+// Grouping must not change status reporting: a 404 page that lacks the group
+// selector used to stall the group query until the fetch timeout, so the link
+// surfaced as status 1002 (context deadline exceeded) instead of 404.
+func TestRunWithGroupingReportsRealStatusForPageWithoutSelector(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/broken" {
+			w.WriteHeader(http.StatusNotFound)
+			w.Write([]byte("<html><body>missing</body></html>"))
+			return
+		}
+		w.Write([]byte(`<html><body><span id="client">Client ACME</span><a href="/broken">Broken</a></body></html>`))
+	}))
+	defer server.Close()
+
+	cfg, err := NewConfigWithOptions(&Config{
+		BaseURL:       server.URL + "/",
+		AllowedURLs:   server.URL,
+		MaxReqs:       1000,
+		Workers:       2,
+		UserAgent:     "test",
+		OutputFile:    t.TempDir() + "/report.csv",
+		GroupSelector: "#client",
+		GroupRegex:    `Client (\w+)`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := mustNewCrawler(t, cfg)
+	c.Run()
+	c.Close()
+
+	records, err := readCSV(cfg.OutputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range records[1:] {
+		if row[4] != server.URL+"/broken" {
+			continue
+		}
+		found = true
+		if row[5] != "404" {
+			t.Errorf("broken status = %q; want 404; the group query must not fail the fetch", row[5])
+		}
+		// The 404 page has no group element, so the link keeps the group it
+		// was discovered with instead of being reported under the empty group.
+		if row[7] != "ACME" {
+			t.Errorf("broken link group = %q; want ACME (group inherited from the source page)", row[7])
+		}
+	}
+	if !found {
+		t.Fatalf("no CSV row for the broken link; got rows: %v", records[1:])
+	}
+
+	summary, err := os.ReadFile(cfg.SummaryFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The error must be counted in the same group as the link enqueued it.
+	if !strings.Contains(string(summary), "ACME;Errors by status code;404;1") {
+		t.Errorf("summary does not count the 404 under group ACME:\n%s", summary)
+	}
+}
+
 func TestRunWithLogAllStreamsCSVDuringCrawl(t *testing.T) {
 	release := make(chan struct{})
 	var releaseOnce sync.Once

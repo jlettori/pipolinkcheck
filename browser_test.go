@@ -173,6 +173,50 @@ func TestFetchWithGroupExtractsValueFromRenderedPage(t *testing.T) {
 	}
 }
 
+// A page that does not contain the group selector must resolve immediately:
+// chromedp queries poll until the node appears, so without AtLeast(0) such a
+// page burned the entire fetch timeout and then failed the fetch.
+func TestFetchWithGroupMissingSelectorReturnsRealStatusQuickly(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/missing" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		w.Write([]byte(`<html><body><p>no group element here</p></body></html>`))
+	}))
+	defer server.Close()
+
+	b := mustNewBrowser(t)
+	matcher := regexp.MustCompile(`(?i)client\s+(\w+)`)
+
+	tests := []struct {
+		name       string
+		url        string
+		wantStatus int
+	}{
+		{name: "ok page without the selector", url: server.URL, wantStatus: http.StatusOK},
+		{name: "404 page without the selector", url: server.URL + "/missing", wantStatus: http.StatusNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			start := time.Now()
+			res, err := b.FetchWithGroup(tt.url, true, "#client", matcher)
+			if err != nil {
+				t.Fatalf("FetchWithGroup() = %v; want no error for a page lacking the selector", err)
+			}
+			if elapsed := time.Since(start); elapsed > 5*time.Second {
+				t.Errorf("FetchWithGroup() took %v; want well under the %v fetch timeout", elapsed, fetchTimeout)
+			}
+			if res.statusCode != tt.wantStatus {
+				t.Errorf("statusCode = %d; want %d (a blocked selector must not replace the real status)", res.statusCode, tt.wantStatus)
+			}
+			if res.group != "" {
+				t.Errorf("group = %q; want empty for a page without the selector", res.group)
+			}
+		})
+	}
+}
+
 func TestWaitForLoginReturnsWhenPageStaysInScope(t *testing.T) {
 	t.Parallel()
 
