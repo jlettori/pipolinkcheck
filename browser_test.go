@@ -24,6 +24,41 @@ func TestFetchContextCancelsWaitingForTab(t *testing.T) {
 	}
 }
 
+func TestFetchTimeoutStartsAfterTabAcquisition(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	shared := mustNewBrowser(t)
+	tab, err := shared.borrowTab(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shared.releaseTab(tab)
+	r := &browserRenderer{tabs: make(chan *browserTab, 1), done: make(chan struct{})}
+	result := make(chan error, 1)
+	go func() {
+		_, err := r.fetchWithContext(t.Context(), server.URL, false, "", nil)
+		result <- err
+	}()
+
+	select {
+	case err := <-result:
+		t.Fatalf("fetch returned while waiting for a tab: %v", err)
+	case <-time.After(fetchTimeout + time.Second):
+	}
+	r.releaseTab(tab)
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("fetch after tab acquisition: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("fetch did not complete after tab acquisition")
+	}
+}
+
 func TestPersistentCookieParams(t *testing.T) {
 	expires := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
 	exp := cdp.TimeSinceEpoch(expires.Unix())

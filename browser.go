@@ -38,7 +38,7 @@ const (
 	// renderSettleDelay is how long a rendered page is given for JavaScript to
 	// settle before its HTML is read for links.
 	renderSettleDelay = 1500 * time.Millisecond
-	// fetchTimeout bounds tab acquisition and all operations for one fetch.
+	// fetchTimeout bounds operations for one fetch after tab acquisition.
 	fetchTimeout = 30 * time.Second
 )
 
@@ -389,13 +389,13 @@ func (r *browserRenderer) fetchWithContext(ctx context.Context, targetURL string
 		return fetchResult{}, fmt.Errorf("chrome renderer not available")
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
-	defer cancel()
 	tab, err := r.borrowTab(ctx)
 	if err != nil {
 		return fetchResult{}, err
 	}
 	defer r.releaseTab(tab)
+	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	defer cancel()
 	defer r.maybeSaveSessionCookies(tab.ctx)
 	tabCtx, cancelTab := context.WithCancel(tab.ctx)
 	defer cancelTab()
