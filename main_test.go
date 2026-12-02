@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"runtime"
 	"syscall"
 	"testing"
 	"time"
@@ -42,6 +43,9 @@ func TestWaitForEnterInput(t *testing.T) {
 }
 
 func TestSecondInterruptTerminates(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not support sending os.Interrupt to another process")
+	}
 	if os.Getenv("INTERRUPT_HELPER") == "1" {
 		ctx, stop := interruptContext()
 		defer stop()
