@@ -360,8 +360,8 @@ func (r *browserRenderer) WaitForLogin(ctx context.Context, targetURL string, in
 
 // Fetch borrows an idle tab, navigates it to targetURL, and returns the final
 // HTTP status, content type, and (for HTML pages) the rendered document. When
-// every tab is busy it blocks until one is returned. The status is never zero:
-// it falls back to 200 when Chrome does not report one.
+// every tab is busy it blocks until one is returned. A missing HTTP response
+// or a failed HTML rendering operation is reported as an error.
 func (r *browserRenderer) Fetch(targetURL string, wantHTML bool) (fetchResult, error) {
 	return r.FetchWithGroup(targetURL, wantHTML, "", nil)
 }
@@ -405,24 +405,24 @@ func (r *browserRenderer) fetchWithTimeout(ctx context.Context, targetURL string
 		return fetchResult{}, fmt.Errorf("chrome navigate %s: %w", targetURL, err)
 	}
 
-	status := 0
-	contentType := ""
-	finalURL := targetURL
-	if resp != nil {
-		status = int(resp.Status)
-		contentType = resp.MimeType
-		if resp.URL != "" {
-			finalURL = resp.URL
-		}
+	if resp == nil || resp.Status == 0 {
+		return fetchResult{}, fmt.Errorf("chrome navigate %s: no HTTP response status", targetURL)
 	}
-	if status == 0 {
-		status = http.StatusOK
+	status := int(resp.Status)
+	contentType := resp.MimeType
+	finalURL := targetURL
+	if resp.URL != "" {
+		finalURL = resp.URL
 	}
 
 	var html, group string
-	if wantHTML {
-		// Non-HTML resources may not have a body; ignore the error.
-		_ = chromedp.Do(tabCtx, chromedp.WaitReady("body"))
+	if wantHTML && (contentType == "" || contentType == "text/html" || contentType == "application/xhtml+xml") {
+		if err := chromedp.Do(tabCtx, chromedp.WaitReady("body")); err != nil {
+			if ctx.Err() != nil {
+				return fetchResult{}, ctx.Err()
+			}
+			return fetchResult{}, fmt.Errorf("chrome wait for body %s: %w", targetURL, err)
+		}
 		// Sleep for JS to settle, but wake immediately on cancellation.
 		if r.wait > 0 {
 			settle := time.NewTimer(r.wait)
@@ -447,9 +447,14 @@ func (r *browserRenderer) fetchWithTimeout(ctx context.Context, targetURL string
 				group = groupFromText(text, groupMatcher)
 			}
 		}
-		if h, err := chromedp.Run(tabCtx, chromedp.OuterHTML("html")); err == nil {
-			html = h
+		h, err := chromedp.Run(tabCtx, chromedp.OuterHTML("html"))
+		if err != nil {
+			if ctx.Err() != nil {
+				return fetchResult{}, ctx.Err()
+			}
+			return fetchResult{}, fmt.Errorf("chrome read HTML %s: %w", targetURL, err)
 		}
+		html = h
 	}
 	if err := ctx.Err(); err != nil {
 		return fetchResult{}, err

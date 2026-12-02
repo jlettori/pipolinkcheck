@@ -24,6 +24,7 @@ A concurrent website crawler that discovers and reports broken links. It follows
 | `-user-agent` | string | `Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)` | User-Agent header |
 | `-verbose` | bool | `true` | Enable detailed logging |
 | `-log-all` | bool | `false` | Log every visited link in the CSV result, not only broken ones; does not modify the summary CSV |
+| `-log-excluded` | bool | `false` | Log explicitly excluded URLs with code `1001`; exclusions are not errors |
 | `-insecure-tls` | bool | `false` | Skip TLS certificate verification (Chrome `ignore-certificate-errors`) |
 | `-no-external` | bool | `false` | Skip links outside allowed URL prefixes |
 | `-render-tabs` | int | `4` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 4) |
@@ -63,6 +64,7 @@ type ErrorCode int
 | 500–505, 511 | Standard HTTP server errors |
 | 520–527, 530 | Cloudflare-specific errors |
 | 999 | LinkedIn-specific error |
+| 1001 | Explicitly excluded URL |
 | 1002 | Request failed in Chrome (navigation/connection-level) |
 | 1003 | Link processing panicked |
 
@@ -85,6 +87,7 @@ type Config struct {
     GroupRegex    string // case-insensitive regex extracting the group value
     Verbose       bool   // enables detailed logging
     LogAll        bool   // logs every visited link in the CSV result, not only broken ones
+    LogExcluded   bool   // logs explicitly excluded URLs
     InsecureTLS   bool   // skips TLS verification
     NoExternal    bool   // skips checking links outside allowed prefixes
     RenderTabs    int    // number of Chrome tabs rendering pages concurrently
@@ -116,8 +119,9 @@ type Link struct {
 
 ### `BrokenLink`
 
-A checked link written to the CSV report. `broken` is true when validation
-failed; links emitted under `-log-all` have `broken=false` and no error message.
+A link written to the CSV report. `broken` is true when validation failed;
+links emitted under `-log-all` have `broken=false` and no error message.
+Excluded links also have `broken=false`, but carry an exclusion message.
 
 ```go
 type BrokenLink struct {
@@ -127,8 +131,8 @@ type BrokenLink struct {
     linkName   string    // visible text, or alt/title attribute
     selector   string    // CSS-like element path
     brokenURL  string    // URL that was checked
-    errorMsg   string    // error description (empty when not broken)
-    group      string    // page-derived group value, empty when unconfigured/unmatched
+    errorMsg   string    // failure or exclusion description
+    group      string    // group inherited from the source page
     broken     bool      // true when the link failed validation
 }
 ```
@@ -150,8 +154,8 @@ type BrokenLink struct {
 |----------|-----------|-------------|
 | `NewCrawler` | `func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawler` | Initialises a `Crawler` with the given context, config, and result writer, starting a dedicated Chrome renderer. |
 | `NewCrawlerWithBrowser` | `func NewCrawlerWithBrowser(ctx context.Context, cfg *Config, resultW *resultWriter, browser *browserRenderer) *Crawler` | Initialises a `Crawler` that reuses a caller-owned Chrome renderer; `Close` does not close that renderer. |
-| `(*Crawler).Run` | `func (c *Crawler) Run() error` | Starts workers, seeds the base URL, blocks until the crawl completes; returns the context error if aborted. |
-| `(*Crawler).Close` | `func (c *Crawler) Close()` | Releases crawler resources (stops rate limiter, closes the browser and result writer). |
+| `(*Crawler).Run` | `func (c *Crawler) Run() error` | Runs the crawl; returns cancellation, browser startup, or output errors. |
+| `(*Crawler).Close` | `func (c *Crawler) Close() error` | Releases crawler resources and returns any result-writer error. |
 
 ### HTML Page
 
@@ -185,7 +189,7 @@ type BrokenLink struct {
 | `(*Stats).RecordError` | `func (st *Stats) RecordError(mime string, statusCode ErrorCode)` | Records a broken link by MIME type and status. |
 | `(*Stats).For` | `func (st *Stats) For(group string) *Stats` | Returns the counter bucket for `group`; the empty group is the root. |
 | `(*Stats).Print` | `func (st *Stats) Print(w io.Writer)` | Writes a human-readable crawl summary to `w`. |
-| `(*Stats).PrintCSV` | `func (st *Stats) PrintCSV(w io.Writer)` | Writes the summary as `Group;Section;Key;Count` rows, including an empty Group column when no grouping is configured. |
+| `(*Stats).PrintCSV` | `func (st *Stats) PrintCSV(w io.Writer) error` | Writes the summary as `Group;Section;Key;Count` rows and returns any write error. |
 
 ### Rate Limiter
 
@@ -230,7 +234,7 @@ type BrokenLink struct {
 | `resultsQueueSize` | `1000` | Buffered channel capacity for broken links |
 | `flushInterval` | `500ms` | CSV buffer flush interval |
 | `csvSeparator` | `;` | CSV field delimiter |
-| `maxSelectorClasses` | `3` | Maximum CSS classes in selector path |
+| `maxSelectorClasses` | `3` | Maximum CSS classes per element in selector path |
 
 ---
 
@@ -274,12 +278,15 @@ main()
 - `-allowed` and `-excluded` accept comma-separated URL prefixes.
 - When `-allowed` is omitted it defaults to `-base`; when supplied it replaces that default, so the root host must be listed explicitly to keep crawling it.
 - Root-relative prefixes (e.g. `/docs`) are resolved against `-base`.
-- A link's URL is checked against allowed prefixes using **exact host matching** (case-insensitive) and **path-element-boundary matching** to prevent look-alike host bypasses (e.g. `example.com.evil.com` is rejected).
-- `-no-external` causes any URL whose host does not match an allowed prefix to be silently skipped.
+- Prefix matching checks scheme, exact host (case-insensitive), and path-element boundaries; excluded prefixes take precedence.
+- `-no-external` skips checking URLs outside this scope. Explicit exclusions are logged with `-log-excluded`; other out-of-scope URLs are not.
+- Without `-no-external`, excluded links may be checked but excluded pages are not followed. An exclusion reported after fetching is marked `already fetched`.
 
 ### Redirect Validation
 
-Chrome follows redirects; the final URL after any redirects is validated against the same allowed/excluded prefix rules. A page reached by a redirect to an out-of-scope URL is silently skipped (no CSV row, no MIME record, no links parsed).
+Chrome follows redirects before the final URL is checked against the same scope rules. HTTP error and other status handling occurs first. For an otherwise successful out-of-scope destination, no MIME is recorded and no links are parsed; an explicitly excluded destination is logged with `-log-excluded` and marked `already fetched`.
+
+Relative links on an allowed redirected page resolve against its final URL, or against the first HTML `<base href>` when present. A URL first discovered as an asset can also be scheduled once for page traversal if later discovered as a link.
 
 ---
 
@@ -303,6 +310,8 @@ Every page is fetched and rendered through Chrome. `processRendered` is the only
   - `Decrease()` is called on HTTP 429 (Too Many Requests).
   - A background goroutine auto-recovers the rate by +1 req/s every second up to the configured ceiling.
 - **Range:** clamped to [2, 20] req/s.
+- Slots are reserved after acquiring processing capacity but before acquiring browser tabs, so actual navigation starts can still bunch up. Redirects, subresources, and JavaScript requests are not individually rate-limited.
+- Unique URL admission is serialized so concurrent discoveries cannot exceed the link limit. Promoting a previously discovered asset to a page does not consume another unique URL slot.
 
 ---
 
@@ -319,18 +328,19 @@ Every page is fetched and rendered through Chrome. `processRendered` is the only
 |--------|---------|
 | MIME Type | Response `Content-Type` (e.g. `text/html`, `image/png`), or `unknown` when no response was received |
 | Source Page | URL of the page where the broken link was found |
-| Link Name | Visible text (hyperlinks), or the `alt`/`title` attribute (assets) |
+| Link Name | Anchor `title` when present, otherwise visible text; assets use `alt`/`title` attributes |
 | Selector | CSS-like path identifying the element in the page |
-| Link | The URL that was checked (broken, or every visited link with `-log-all`) |
-| Status Code | HTTP status code or internal error code (1002–1003) |
-| Error message | Human-readable error description |
-| Group | Page-derived group value (empty when not configured or unmatched) |
+| Link | The checked or explicitly excluded URL |
+| Status Code | HTTP status code or internal code (1001–1003) |
+| Error message | Human-readable failure or exclusion description |
+| Group | Group inherited from the source page |
 
 Grouping is enabled with `-group-selector` and `-group-regex`. The first matching
 element's text is evaluated with a case-insensitive regex; the first capture
 group (or the whole match when there is no capture group) becomes the group.
-Discovered links inherit the group of the page they were found on, and
-`-log-all` rows are grouped too. One CSV is produced — files are not split.
+When extraction produces no group, the page retains its incoming link's group
+(initially empty). Discovered links inherit that group, and `-log-all` rows
+are grouped too. One CSV is produced — files are not split.
 
 ### Summary CSV
 
@@ -338,7 +348,7 @@ Discovered links inherit the group of the page they were found on, and
 - **Format:** semicolon-delimited, header `Group;Section;Key;Count`
 - **Sections:** visited resources by MIME type, links enqueued, errors by MIME type, errors by status code, total errors
 - The `Group` column is always present and empty when grouping is not configured.
-- `-log-all` does not modify this file.
+- `-log-all` and exclusion logging do not add errors to this file.
 
 ---
 
@@ -350,3 +360,5 @@ Discovered links inherit the group of the page they were found on, and
 | Log sanitisation | `crawler.go` | Control characters (CR, LF, bytes < 0x20) are replaced with `_`. |
 | Scope protection | `http.go` | Exact host matching prevents look-alike domain bypasses. |
 | Scheme filtering | `config.go`, `htmlpage.go` | The base URL must use `http`/`https`, and discovered links with any other scheme (`mailto:`, `javascript:`, `tel:`, etc.) are discarded. |
+
+Scope filters are not a network security boundary: Chrome can contact redirect destinations and load subresources before scope validation. Use network isolation for untrusted sites.

@@ -22,6 +22,144 @@ import (
 // reuses it without owning/closing it.
 var sharedTestBrowser *browserRenderer
 
+func TestConcurrentEnqueueRespectsMaxLinks(t *testing.T) {
+	for range 20 {
+		c := newCrawler(context.Background(), &Config{MaxLinks: 10, Workers: 1}, nil)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for i := range 200 {
+			wg.Go(func() {
+				<-start
+				c.enqueueLink(Link{URL: fmt.Sprintf("https://example.com/%d", i)})
+			})
+		}
+		close(start)
+		wg.Wait()
+		if got := c.visitedCount.Load(); got != 10 {
+			t.Fatalf("enqueued %d links, want 10", got)
+		}
+		c.rateLimiter.Stop()
+	}
+}
+
+func TestEnqueuePromotesAssetAtLimitConcurrently(t *testing.T) {
+	c := newCrawler(context.Background(), &Config{MaxLinks: 1, Workers: 1}, nil)
+	defer c.rateLimiter.Stop()
+	url := "https://example.com/page"
+	c.enqueueLink(Link{URL: url})
+	var wg sync.WaitGroup
+	for range 100 {
+		wg.Go(func() { c.enqueueLink(Link{URL: url, Follow: true}) })
+	}
+	wg.Wait()
+	c.enqueueLink(Link{URL: "https://example.com/other", Follow: true})
+	if got := c.visitedCount.Load(); got != 1 {
+		t.Errorf("unique count = %d, want 1", got)
+	}
+	if got := len(c.linkCh); got != 2 {
+		t.Fatalf("queued links = %d, want asset and one follow", got)
+	}
+	asset, page := <-c.linkCh, <-c.linkCh
+	if asset.Follow || !page.Follow || page.URL != url {
+		t.Errorf("unexpected queued links: %+v, %+v", asset, page)
+	}
+	c.wg.Done()
+	c.wg.Done()
+	c.wg.Wait()
+}
+
+func TestEnqueueCancelledPromotionBalancesWaitGroup(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	c := newCrawler(ctx, &Config{MaxLinks: 1, Workers: 1}, nil)
+	defer c.rateLimiter.Stop()
+	defer cancel()
+	c.linkCh = make(chan Link, 1)
+	c.enqueueLink(Link{URL: "https://example.com/page"})
+	done := make(chan struct{})
+	go func() {
+		c.enqueueLink(Link{URL: "https://example.com/page", Follow: true})
+		close(done)
+	}()
+	// Wait until the promotion has been admitted and is blocked on the queue.
+	deadline := time.Now().Add(time.Second)
+	for {
+		c.admissionMu.Lock()
+		followed, _ := c.visited.Load("https://example.com/page")
+		c.admissionMu.Unlock()
+		if followed == true {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("promotion was not admitted")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	<-done
+	<-c.linkCh
+	c.wg.Done()
+	finished := make(chan struct{})
+	go func() { c.wg.Wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("cancelled promotion leaked a WaitGroup count")
+	}
+}
+
+func TestProcessRedirectResolvesRelativeLinksFromFinalURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/dir/page", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, `<html><body><a href="child">child</a></body></html>`)
+	}))
+	defer server.Close()
+	cfg, err := NewConfigWithOptions(&Config{BaseURL: server.URL, OutputFile: t.TempDir() + "/test.csv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mustNewCrawler(t, cfg)
+	defer c.Close()
+	c.processRendered(Link{URL: server.URL + "/start", Follow: true})
+	select {
+	case link := <-c.linkCh:
+		if link.URL != server.URL+"/dir/child" || link.SourcePage != server.URL+"/dir/page" {
+			t.Errorf("redirect link = %+v", link)
+		}
+		c.wg.Done()
+	default:
+		t.Fatal("no link extracted from redirected page")
+	}
+}
+
+func TestWorkerWaitsForProcessingCapacityBeforeRateSlot(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := newCrawler(ctx, &Config{MaxLinks: 10, MaxReqs: 2, Workers: 1}, nil)
+	defer c.rateLimiter.Stop()
+	for range cap(c.procSem) {
+		c.procSem <- struct{}{}
+	}
+	c.wg.Add(1)
+	go c.worker()
+	c.linkCh <- Link{URL: "https://example.com"}
+	close(c.linkCh)
+	time.Sleep(100 * time.Millisecond)
+	c.rateLimiter.mu.Lock()
+	next := c.rateLimiter.nextAllowed
+	c.rateLimiter.mu.Unlock()
+	if !next.IsZero() {
+		t.Error("worker reserved a rate slot while processing capacity was full")
+	}
+	// Cancel before releasing capacity so processing does not need a browser.
+	cancel()
+	<-c.procSem
+	c.wg.Wait()
+}
+
 func TestMain(m *testing.M) {
 	// Linux CI runners disable unprivileged user namespaces, which makes
 	// Chrome's sandbox abort at startup. Tests only visit local httptest

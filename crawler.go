@@ -26,7 +26,8 @@ type Crawler struct {
 	resultW      *resultWriter    // writes broken-link records to the CSV output.
 	stats        *Stats           // accumulates crawl counters.
 
-	visited      sync.Map        // tracks URLs that have already been enqueued.
+	visited      sync.Map        // maps enqueued URLs to whether a follow has been scheduled.
+	admissionMu  sync.Mutex      // serializes the limit check and unique link admission.
 	visitedCount atomic.Int64    // number of unique links enqueued.
 	capLogged    atomic.Bool     // records whether the link limit warning was logged.
 	wg           sync.WaitGroup  // tracks in-flight link processing.
@@ -212,7 +213,6 @@ func (c *Crawler) worker() {
 
 			continue
 		}
-		c.rateLimiter.Wait()
 		go c.processAndDone(link)
 	}
 }
@@ -237,6 +237,10 @@ func (c *Crawler) processAndDone(link Link) {
 		defer func() { <-c.procSem }()
 	}
 
+	if c.cancelled() {
+		return
+	}
+	c.rateLimiter.Wait()
 	c.safeProcess(link)
 }
 
@@ -274,27 +278,41 @@ func (c *Crawler) mimeType(contentType string) string {
 	return strings.ToLower(strings.TrimSpace(before))
 }
 
-// enqueueLink sends a link to the channel unless it has already been visited.
+// enqueueLink schedules each URL once as an asset and at most once as a page.
 // It is a no-op once the context is cancelled, so an aborted crawl stops
 // discovering new links instead of filling the queue with work nobody will do.
 func (c *Crawler) enqueueLink(l Link) {
-	if c.cancelled() || c.atLinkLimit() {
+	c.admissionMu.Lock()
+	if c.cancelled() {
+		c.admissionMu.Unlock()
 		return
 	}
 
-	if _, loaded := c.visited.LoadOrStore(l.URL, true); !loaded {
+	if followed, loaded := c.visited.Load(l.URL); loaded {
+		if !l.Follow || followed.(bool) {
+			c.admissionMu.Unlock()
+			return
+		}
+		c.visited.Store(l.URL, true)
+	} else {
+		if c.atLinkLimit() {
+			c.admissionMu.Unlock()
+			return
+		}
+		c.visited.Store(l.URL, l.Follow)
 		c.visitedCount.Add(1)
 		c.stats.For(l.Group).RecordLink()
-		c.wg.Add(1)
+	}
+	c.wg.Add(1)
+	c.admissionMu.Unlock()
 
-		select {
-		case c.linkCh <- l:
-		case <-c.requestContext().Done():
-			// Cancelled while blocked on a full queue: undo the WaitGroup
-			// increment, otherwise Run's wg.Wait never completes. The link
-			// stays marked visited, so it is not re-queued on a resumed crawl.
-			c.wg.Done()
-		}
+	select {
+	case c.linkCh <- l:
+	case <-c.requestContext().Done():
+		// Cancelled while blocked on a full queue: undo the WaitGroup
+		// increment, otherwise Run's wg.Wait never completes. The link
+		// stays marked visited, so it is not re-queued on a resumed crawl.
+		c.wg.Done()
 	}
 }
 
@@ -486,7 +504,11 @@ func (c *Crawler) processRendered(link Link) {
 		if res.group != "" {
 			pageGroup = res.group
 		}
-		page := NewHTMLPageWithGroup(c, strings.NewReader(res.body), link.URL, pageGroup)
+		pageURL := link.URL
+		if res.finalURL != "" {
+			pageURL = res.finalURL
+		}
+		page := NewHTMLPageWithGroup(c, strings.NewReader(res.body), pageURL, pageGroup)
 		page.ExtractLinks()
 	} else if link.SourcePage == "" {
 		c.reportError(link, mimeType, ErrorCode(statusCode), "initial URL is not an HTML page")

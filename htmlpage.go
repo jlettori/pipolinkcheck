@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"io"
 	"net/url"
 	"strings"
@@ -11,10 +12,11 @@ import (
 // HTMLPage stores the body of a downloaded HTML page along with the context
 // needed to tokenise it and turn the discovered references into absolute URLs.
 type HTMLPage struct {
-	c       *Crawler  // provides link enqueueing and crawl scope.
-	body    io.Reader // HTML source to tokenise.
-	baseURL *url.URL  // resolves relative URLs found in the page.
-	group   string    // group value of this page, inherited by its links.
+	c            *Crawler  // provides link enqueueing and crawl scope.
+	body         io.Reader // HTML source to tokenise.
+	baseURL      *url.URL  // resolves relative URLs found in the page.
+	documentBase *url.URL  // optional base href used to resolve references.
+	group        string    // group value of this page, inherited by its links.
 }
 
 // NewHTMLPage builds an HTMLPage from the given body and source URL with an
@@ -112,7 +114,34 @@ func (p *HTMLPage) ExtractLinks() {
 		return
 	}
 
-	tokenizer := html.NewTokenizer(p.body)
+	body, _ := io.ReadAll(p.body)
+	baseTokenizer := html.NewTokenizer(bytes.NewReader(body))
+	for {
+		typ := baseTokenizer.Next()
+		if typ == html.ErrorToken {
+			break
+		}
+		if typ != html.StartTagToken && typ != html.SelfClosingTagToken {
+			continue
+		}
+		token := baseTokenizer.Token()
+		if token.Data != "base" {
+			continue
+		}
+		for _, attr := range token.Attr {
+			if attr.Key == "href" {
+				if ref, err := url.Parse(attr.Val); err == nil {
+					base := p.baseURL.ResolveReference(ref)
+					if base.Scheme == "http" || base.Scheme == "https" {
+						p.documentBase = base
+					}
+				}
+				goto baseFound
+			}
+		}
+	}
+baseFound:
+	tokenizer := html.NewTokenizer(bytes.NewReader(body))
 
 	var pending *Link
 	var pendingText strings.Builder
@@ -122,6 +151,10 @@ func (p *HTMLPage) ExtractLinks() {
 	for {
 		tokenType := tokenizer.Next()
 		if tokenType == html.ErrorToken {
+			if pending != nil {
+				pending.LinkName = strings.TrimSpace(pendingText.String())
+				p.c.enqueueLink(*pending)
+			}
 			break
 		}
 
@@ -239,7 +272,11 @@ func (p *HTMLPage) resolveURL(raw string) string {
 		return ""
 	}
 
-	resolved := p.baseURL.ResolveReference(parsedRaw)
+	base := p.baseURL
+	if p.documentBase != nil {
+		base = p.documentBase
+	}
+	resolved := base.ResolveReference(parsedRaw)
 	resolved.Fragment = ""
 
 	return resolved.String()

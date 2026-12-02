@@ -122,8 +122,8 @@ Options:
 | `-base` | `https://example.com/` | URL to start crawling from |
 | `-allowed` | *root URL* | Comma-separated URL prefixes the crawler is allowed to visit; root-relative entries (e.g. `/docs`) are resolved against `-base` |
 | `-excluded` | *(none)* | Comma-separated URL prefixes to skip; root-relative entries (e.g. `/admin`) are resolved against `-base` |
-| `-maxreqs` | `20` | Maximum requests per second (automatically clamped to 2–20) |
-| `-maxlinks` | `1000000` | Maximum number of unique links to crawl before discovery stops (bounds memory usage) |
+| `-maxreqs` | `20` | Navigation scheduling rate per second (automatically clamped to 2–20) |
+| `-maxlinks` | `1000000` | Maximum number of unique URLs to admit before discovery stops |
 | `-workers` | `0` | Number of parallel workers (`0` auto-computes from CPU count; clamped to 2–16) |
 | `-output` | *derived from URL* | Output CSV file path (e.g. `pipolinkcheck-www.example.com.csv`) |
 | `-group-selector` | *(none)* | CSS selector whose text supplies the group value of each page; discovered links inherit it |
@@ -202,7 +202,7 @@ Only follow URLs beginning with `https://example.com/`:
 pipolinkcheck -base https://example.com -allowed https://example.com
 ```
 
-Allow a site *and* all its subdomains:
+Allow a site and specific subdomains:
 
 ```bash
 pipolinkcheck -base https://example.com \
@@ -267,13 +267,14 @@ pipolinkcheck -base https://example.com -maxreqs 20
 ```
 
 The value is automatically clamped to the 2–20 range, so out-of-range values
-are safe to pass.
+are safe to pass. Navigation starts can bunch up while workers wait for capacity;
+redirects, subresources and JavaScript requests are not individually rate-limited.
 
 ### Bound the number of crawled links
 
-To keep memory usage bounded, the crawler stops discovering new links once it
-has queued `-maxlinks` unique URLs (1000000 by default — enough for large
-enterprise sites):
+The crawler stops admitting new URLs at `-maxlinks` unique URLs
+(1000000 by default). A URL first discovered as an asset can still be scheduled
+for page traversal if later discovered as a link:
 
 ```bash
 pipolinkcheck -base https://example.com -maxlinks 50000
@@ -386,8 +387,8 @@ CSS selector (after JavaScript has settled) and applies the regex. The first
 capture group is used — `Client ACME` above yields `ACME`. If the regex has no
 capture group, the whole match is used. Matching is case-insensitive, but the
 captured value keeps its original case. Missing elements, non-matching regexes
-and empty captures all produce an empty `Group` value; the row is still
-written. Links discovered on a page inherit that page's group, and `-log-all`
+and empty captures retain the incoming link's group, which is initially empty;
+the row is still written. Links discovered on a page inherit that page's group, and `-log-all`
 rows are grouped too.
 
 Both flags must be supplied together. The group value appears in the CSV's
@@ -418,18 +419,18 @@ A semicolon-delimited (`;`) CSV with the following columns:
 |--------|-------------|
 | `MIME Type` | Response `Content-Type` (e.g. `text/html`, `image/png`), or `unknown` when no response was received |
 | `Source Page` | The page the broken link was discovered on |
-| `Link Name` | Visible link text (hyperlinks) / alt or title attribute |
+| `Link Name` | Anchor title when present, otherwise visible text; assets use alt or title attributes |
 | `Selector` | A CSS-like path locating the element on the page (e.g. `main#contents > section.block > p > a`). Everything before `<body>` is omitted; class lists are capped at three classes per element; the full element depth is preserved |
-| `Link` | The URL that was checked (broken, or every visited link with `-log-all`) |
-| `Status Code` | HTTP status returned (e.g. `404`), or one of the internal codes below when the link fails before an HTTP response |
-| `Error message` | Human-readable description of the failure — the standard status description for HTTP errors (e.g. `Not Found`), or the textual error for internal failures (e.g. DNS, TLS, timeout) |
-| `Group` | Value extracted from the source page with `-group-selector`/`-group-regex`; empty when no grouping is configured or the page does not match |
+| `Link` | The checked or explicitly excluded URL |
+| `Status Code` | HTTP status returned (e.g. `404`), or one of the internal codes below |
+| `Error message` | Human-readable description of the failure or exclusion |
+| `Group` | Group inherited from the source page; empty when grouping is not configured |
 
-Internal error codes written to the `Status Code` column when a request fails
-before any HTTP response is received:
+Internal codes written to the `Status Code` column:
 
 | Code | Meaning |
 |------|---------|
+| `1001` | Explicitly excluded URL (not counted as an error) |
 | `1002` | The request could not be completed in Chrome (navigation/TLS/DNS error) |
 | `1003` | Processing the link panicked |
 
@@ -450,7 +451,7 @@ Cells are escaped to prevent spreadsheet formula injection.
 A semicolon-delimited summary with the header `Group;Section;Key;Count`. Each
 group (empty when grouping is not configured) gets rows for links enqueued,
 visited resources by MIME type, errors by MIME type, errors by status code and
-total errors. `-log-all` does not modify this file. No human-readable `.log`
+total errors. `-log-all` and exclusion logging do not add errors to this file. No human-readable `.log`
 file is written.
 
 ```csv

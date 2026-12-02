@@ -598,3 +598,44 @@ func TestExtractLinksNestedAnchorSkipped(t *testing.T) {
 		t.Error("outer anchor should be enqueued")
 	}
 }
+
+func TestExtractLinksDocumentBase(t *testing.T) {
+	cfg, err := NewConfigWithOptions(&Config{BaseURL: "https://example.com", OutputFile: t.TempDir() + "/test.csv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mustNewCrawler(t, cfg)
+	defer c.Close()
+
+	body := `<a href="before">Before</a><base href="../assets/"><base href="/ignored/"><img src="image.png">`
+	NewHTMLPage(c, strings.NewReader(body), "https://example.com/dir/page").ExtractLinks()
+	for _, want := range []string{"https://example.com/assets/before", "https://example.com/assets/image.png"} {
+		select {
+		case link := <-c.linkCh:
+			if link.URL != want || link.SourcePage != "https://example.com/dir/page" {
+				t.Errorf("link = %+v; want URL %q and original source", link, want)
+			}
+		default:
+			t.Errorf("missing link %q", want)
+		}
+	}
+}
+
+func TestExtractLinksUnclosedFinalAnchor(t *testing.T) {
+	cfg, err := NewConfigWithOptions(&Config{BaseURL: "https://example.com", OutputFile: t.TempDir() + "/test.csv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mustNewCrawler(t, cfg)
+	defer c.Close()
+
+	NewHTMLPage(c, strings.NewReader(`<a href="/last">Last <strong>link</strong>`), "https://example.com/").ExtractLinks()
+	select {
+	case link := <-c.linkCh:
+		if link.URL != "https://example.com/last" || link.LinkName != "Last link" {
+			t.Errorf("unexpected link: %+v", link)
+		}
+	default:
+		t.Fatal("unclosed final anchor was lost")
+	}
+}

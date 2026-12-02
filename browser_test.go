@@ -12,7 +12,85 @@ import (
 
 	"github.com/chromedp/cdproto/cdp"
 	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/chromedp"
 )
+
+func TestFetchRejectsMissingNavigationResponse(t *testing.T) {
+	_, err := mustNewBrowser(t).fetchWithTimeout(t.Context(), "about:blank", false, "", nil, 3*time.Second)
+	if err == nil {
+		t.Fatal("fetch without an HTTP response succeeded")
+	}
+}
+
+func TestFetchReportsTabCancellationDuringRendering(t *testing.T) {
+	served := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte("<html><body>ready</body></html>"))
+		served <- struct{}{}
+	}))
+	defer server.Close()
+
+	ctx, cancel := chromedp.NewContext(mustNewBrowser(t).primary.ctx)
+	defer cancel()
+	if _, err := chromedp.Run(ctx, chromedp.Navigate("about:blank")); err != nil {
+		t.Fatal(err)
+	}
+	r := &browserRenderer{tabs: make(chan *browserTab, 1), done: make(chan struct{}), wait: 2 * time.Second}
+	r.tabs <- &browserTab{ctx: ctx, cancel: cancel}
+	result := make(chan error, 1)
+	go func() {
+		_, err := r.fetchWithTimeout(context.Background(), server.URL, true, "", nil, 5*time.Second)
+		result <- err
+	}()
+	<-served
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "chrome read HTML") {
+		t.Fatalf("fetch error = %v; want HTML read error", err)
+	}
+}
+
+func TestFetchReportsWaitReadyFailure(t *testing.T) {
+	served := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte(`<html><body><script>document.body.remove()</script></body></html>`))
+		served <- struct{}{}
+	}))
+	defer server.Close()
+	ctx, cancel := chromedp.NewContext(mustNewBrowser(t).primary.ctx)
+	defer cancel()
+	if _, err := chromedp.Run(ctx, chromedp.Navigate("about:blank")); err != nil {
+		t.Fatal(err)
+	}
+	r := &browserRenderer{tabs: make(chan *browserTab, 1), done: make(chan struct{})}
+	r.tabs <- &browserTab{ctx: ctx, cancel: cancel}
+	result := make(chan error, 1)
+	go func() {
+		_, err := r.fetchWithTimeout(context.Background(), server.URL, true, "", nil, 5*time.Second)
+		result <- err
+	}()
+	<-served
+	time.Sleep(300 * time.Millisecond)
+	cancel()
+	if err := <-result; err == nil || !strings.Contains(err.Error(), "chrome wait for body") {
+		t.Fatalf("fetch error = %v; want body readiness error", err)
+	}
+}
+
+func TestFetchNonHTMLPreservesStatus(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusNotFound)
+		w.Write([]byte("not found"))
+	}))
+	defer server.Close()
+	res, err := mustNewBrowser(t).fetchWithTimeout(t.Context(), server.URL, true, "", nil, 5*time.Second)
+	if err != nil || res.statusCode != http.StatusNotFound || res.contentType != "text/plain" {
+		t.Fatalf("fetch = %+v, %v; want plain text 404", res, err)
+	}
+}
 
 func TestFetchContextCancelsWaitingForTab(t *testing.T) {
 	r := &browserRenderer{tabs: make(chan *browserTab), done: make(chan struct{})}
