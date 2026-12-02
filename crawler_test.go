@@ -203,6 +203,11 @@ func TestRunReportsOperationalFailures(t *testing.T) {
 	defer server.Close()
 	for _, kind := range []string{"browser", "result", "summary-create", "summary-write"} {
 		t.Run(kind, func(t *testing.T) {
+			if kind == "summary-write" {
+				if _, err := os.Stat("/dev/full"); err != nil {
+					t.Skip("/dev/full unavailable")
+				}
+			}
 			cfg, err := NewConfigWithOptions(&Config{BaseURL: server.URL, OutputFile: t.TempDir() + "/out.csv", Workers: 2})
 			if err != nil {
 				t.Fatal(err)
@@ -222,9 +227,6 @@ func TestRunReportsOperationalFailures(t *testing.T) {
 			case "summary-create":
 				cfg.SummaryFile = t.TempDir()
 			case "summary-write":
-				if _, err := os.Stat("/dev/full"); err != nil {
-					t.Skip("/dev/full unavailable")
-				}
 				cfg.SummaryFile = "/dev/full"
 			}
 			c := NewCrawlerWithBrowser(context.Background(), cfg, rw, browser)
