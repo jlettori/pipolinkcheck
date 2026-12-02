@@ -38,15 +38,16 @@ func TestFetchTimeoutStartsAfterTabAcquisition(t *testing.T) {
 	defer shared.releaseTab(tab)
 	r := &browserRenderer{tabs: make(chan *browserTab, 1), done: make(chan struct{})}
 	result := make(chan error, 1)
+	timeout := time.Second
 	go func() {
-		_, err := r.fetchWithContext(t.Context(), server.URL, false, "", nil)
+		_, err := r.fetchWithTimeout(t.Context(), server.URL, false, "", nil, timeout)
 		result <- err
 	}()
 
 	select {
 	case err := <-result:
 		t.Fatalf("fetch returned while waiting for a tab: %v", err)
-	case <-time.After(fetchTimeout + time.Second):
+	case <-time.After(timeout + 200*time.Millisecond):
 	}
 	r.releaseTab(tab)
 	select {

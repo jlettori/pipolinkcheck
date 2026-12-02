@@ -99,7 +99,12 @@ func (rl *RateLimiter) Wait() {
 	rl.mu.Unlock()
 
 	if wait > 0 {
-		time.Sleep(wait)
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-rl.stopCh:
+		}
 	}
 }
 

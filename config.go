@@ -284,7 +284,6 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {
 		out := fs.Output()
-		// Usage output: errors are ignored on purpose.
 		_, _ = fmt.Fprintf(out, "Usage: %s [options]\n\n", os.Args[0])
 		_, _ = fmt.Fprintf(out, "Version: %s\n\n", Version)
 		_, _ = fmt.Fprintln(out, "Options:")

@@ -402,6 +402,8 @@ func TestWriteBrokenLinkCSVFormulaInjection(t *testing.T) {
 		{"\t=1+1", "' =1+1"},
 		{" =1+1", "' =1+1"},
 		{"  @SUM(A1)", "'  @SUM(A1)"},
+		{"\u00a0=1+1", "'\u00a0=1+1"},
+		{"\v+1", "'\v+1"},
 	}
 	for _, tt := range injected {
 		bl := BrokenLink{

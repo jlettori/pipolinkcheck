@@ -5,9 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os/exec"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -82,13 +80,6 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool, tab
 	}
 	if tabs < 1 {
 		tabs = defaultRenderTabs
-	}
-
-	// Reusing a real user profile requires the browser not to be running, so
-	// terminate any existing Chrome/Chromium processes before launching. A
-	// throwaway profile (empty dir) needs no such interference.
-	if profile != "" {
-		killExistingChrome()
 	}
 
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
@@ -385,6 +376,10 @@ func (r *browserRenderer) FetchWithGroup(targetURL string, wantHTML bool, groupS
 }
 
 func (r *browserRenderer) fetchWithContext(ctx context.Context, targetURL string, wantHTML bool, groupSelector string, groupMatcher *regexp.Regexp) (fetchResult, error) {
+	return r.fetchWithTimeout(ctx, targetURL, wantHTML, groupSelector, groupMatcher, fetchTimeout)
+}
+
+func (r *browserRenderer) fetchWithTimeout(ctx context.Context, targetURL string, wantHTML bool, groupSelector string, groupMatcher *regexp.Regexp, timeout time.Duration) (fetchResult, error) {
 	if r == nil {
 		return fetchResult{}, fmt.Errorf("chrome renderer not available")
 	}
@@ -394,7 +389,7 @@ func (r *browserRenderer) fetchWithContext(ctx context.Context, targetURL string
 		return fetchResult{}, err
 	}
 	defer r.releaseTab(tab)
-	ctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	defer r.maybeSaveSessionCookies(tab.ctx)
 	tabCtx, cancelTab := context.WithCancel(tab.ctx)
@@ -489,30 +484,4 @@ func groupFromText(text string, matcher *regexp.Regexp) string {
 		value = match[1]
 	}
 	return strings.TrimSpace(value)
-}
-
-// killExistingChrome terminates running Chrome/Chromium processes so their
-// profile directory can be opened by the renderer.
-func killExistingChrome() {
-	killed := false
-	switch runtime.GOOS {
-	case "windows":
-		for _, name := range []string{"chrome.exe", "chromium.exe"} {
-			if exec.Command("taskkill", "/IM", name, "/F").Run() == nil {
-				killed = true
-			}
-		}
-	default:
-		for _, name := range []string{"chrome", "chromium", "google-chrome", "google-chrome-stable", "chromium-browser"} {
-			if exec.Command("pkill", "-x", name).Run() == nil {
-				killed = true
-			}
-		}
-	}
-	// Only a killed process can hold the profile lock; wait for it to exit.
-	// When nothing was killed, the profile is already free and startup can
-	// proceed immediately.
-	if killed {
-		time.Sleep(1 * time.Second)
-	}
 }

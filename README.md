@@ -137,6 +137,14 @@ Options:
 | `-login` | `false` | Open Chrome at the base URL for manual login, then exit |
 | `-config` | *(none)* | TOML configuration file supplying default values for the options (command-line flags take precedence) |
 
+Scope options control link checking, not Chrome's network access: redirects and
+page subresources can contact other hosts before scope is checked. Use network
+isolation when crawling untrusted sites.
+
+Chrome cannot share a profile directory with another running browser. Close the
+browser using that profile or specify a separate `-chrome-profile` directory.
+PipoLinkCheck does not terminate existing browser processes.
+
 ### Configuration file
 
 Instead of passing everything on the command line, provide a TOML file with

@@ -119,6 +119,23 @@ func TestRateLimiter_StopIdempotent(t *testing.T) {
 	rl.Stop()
 }
 
+func TestRateLimiter_StopUnblocksWait(t *testing.T) {
+	rl := NewRateLimiter(2)
+	rl.nextAllowed = time.Now().Add(5 * time.Second)
+	done := make(chan struct{})
+	go func() {
+		rl.Wait()
+		close(done)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	rl.Stop()
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Wait did not unblock after Stop")
+	}
+}
+
 func TestRateLimiter_IncreaseCapsAtConfiguredRate(t *testing.T) {
 	rl := NewRateLimiter(minReqsPerSecond)
 	defer rl.Stop()

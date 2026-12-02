@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // BrokenLink holds the data written to the CSV output for each checked resource.
@@ -46,7 +47,7 @@ func newResultWriter(filename string) (*resultWriter, error) {
 
 	// Write UTF-8 BOM so Excel recognizes the encoding
 	if _, err := file.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
-		_ = file.Close() // best-effort close on an error path
+		_ = file.Close()
 		return nil, fmt.Errorf("failed to write BOM: %w", err)
 	}
 
@@ -55,13 +56,13 @@ func newResultWriter(filename string) (*resultWriter, error) {
 
 	err = w.Write([]string{"MIME Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message", "Group"})
 	if err != nil {
-		_ = file.Close() // best-effort close on an error path
+		_ = file.Close()
 		return nil, fmt.Errorf("failed to write CSV header: %w", err)
 	}
 	w.Flush()
 
 	if err := w.Error(); err != nil {
-		_ = file.Close() // best-effort close on an error path
+		_ = file.Close()
 		return nil, fmt.Errorf("failed to flush CSV header: %w", err)
 	}
 
@@ -114,7 +115,7 @@ func sanitizeCSVCell(s string) string {
 		return ""
 	}
 
-	trimmed := strings.TrimLeft(s, " ")
+	trimmed := strings.TrimLeftFunc(s, unicode.IsSpace)
 	if trimmed == "" {
 		return s
 	}
