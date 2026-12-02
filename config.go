@@ -510,11 +510,7 @@ func defaultOutputFileFromURL(rawURL string) string {
 // replacing its extension with ".summary.csv" (e.g. "out.csv" ->
 // "out.summary.csv", "out.txt" -> "out.summary.csv", "out" -> "out.summary.csv").
 func summaryPathForOutput(outputFile string) string {
-	if i := strings.LastIndexByte(outputFile, '.'); i != -1 {
-		return outputFile[:i] + summaryExtension
-	}
-
-	return outputFile + summaryExtension
+	return strings.TrimSuffix(outputFile, filepath.Ext(outputFile)) + summaryExtension
 }
 
 // sanitizeFilename replaces any character that isn't alphanumeric, dash, dot, or underscore with '-'.

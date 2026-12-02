@@ -373,6 +373,8 @@ func TestSummaryPathForOutput(t *testing.T) {
 		{"out.csv", "out.summary.csv"},
 		{"out.txt", "out.summary.csv"},
 		{"path/to/result.CSV", "path/to/result.summary.csv"},
+		{"/tmp/a.b/out", "/tmp/a.b/out.summary.csv"},
+		{"/home/user/my.dir/report.csv", "/home/user/my.dir/report.summary.csv"},
 		{"out", "out.summary.csv"},
 		{"", ".summary.csv"},
 	}
