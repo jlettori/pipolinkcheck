@@ -447,12 +447,12 @@ func (r *browserRenderer) fetchWithTimeout(ctx context.Context, targetURL string
 				group = groupFromText(text, groupMatcher)
 			}
 		}
-		h, err := chromedp.Run(tabCtx, chromedp.OuterHTML("html"))
+		h, err := readHTML(tabCtx, targetURL)
 		if err != nil {
 			if ctx.Err() != nil {
 				return fetchResult{}, ctx.Err()
 			}
-			return fetchResult{}, fmt.Errorf("chrome read HTML %s: %w", targetURL, err)
+			return fetchResult{}, err
 		}
 		html = h
 	}
@@ -471,6 +471,14 @@ func (r *browserRenderer) fetchWithTimeout(ctx context.Context, targetURL string
 		finalURL:    finalURL,
 		group:       group,
 	}, nil
+}
+
+func readHTML(ctx context.Context, targetURL string) (string, error) {
+	html, err := chromedp.Run(ctx, chromedp.OuterHTML("html"))
+	if err != nil {
+		return "", fmt.Errorf("chrome read HTML %s: %w", targetURL, err)
+	}
+	return html, nil
 }
 
 // groupFromText extracts a group value from a selector's text using matcher.

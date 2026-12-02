@@ -46,8 +46,17 @@ func TestFetchReportsTabCancellationDuringRendering(t *testing.T) {
 	<-served
 	time.Sleep(300 * time.Millisecond)
 	cancel()
-	if err := <-result; err == nil || !strings.Contains(err.Error(), "chrome read HTML") {
-		t.Fatalf("fetch error = %v; want HTML read error", err)
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("fetch error = %v; want context cancellation", err)
+	}
+}
+
+func TestReadHTMLReportsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(mustNewBrowser(t).primary.ctx)
+	cancel()
+	_, err := readHTML(ctx, "http://example.com")
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "chrome read HTML") {
+		t.Fatalf("readHTML error = %v; want HTML read cancellation", err)
 	}
 }
 
