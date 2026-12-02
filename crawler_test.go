@@ -306,6 +306,64 @@ func TestProcessExcluded(t *testing.T) {
 	}
 }
 
+func TestLogExcludedScope(t *testing.T) {
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path == "/redirect" {
+			http.Redirect(w, r, "/excluded", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html></html>"))
+	}))
+	defer server.Close()
+	cfg, err := NewConfigWithOptions(&Config{BaseURL: server.URL, ExcludedURLs: "/excluded", NoExternal: true, LogExcluded: true, OutputFile: t.TempDir() + "/out.csv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw, err := newResultWriter(cfg.OutputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewCrawlerWithBrowser(t.Context(), cfg, rw, sharedTestBrowser)
+	defer c.Close()
+	link := Link{URL: server.URL + "/excluded", SourcePage: server.URL, LinkName: "private", Selector: "a", Group: "group", Follow: true}
+	c.processRendered(link)
+	res := <-c.resultCh
+	if res.statusCode != 1001 || res.errorMsg != "Excluded" || res.broken || res.brokenURL != link.URL || res.sourcePage != link.SourcePage || res.linkName != link.LinkName || res.selector != link.Selector || res.group != link.Group {
+		t.Fatalf("unexpected exclusion row: %+v", res)
+	}
+	if requests.Load() != 0 || c.stats.For(link.Group).snapshot().totalErrors != 0 {
+		t.Fatal("excluded link was fetched or counted as an error")
+	}
+	c.resultW.writeBrokenLink(res)
+	c.resultW.flush()
+	data, err := os.ReadFile(cfg.OutputFile)
+	if err != nil || !strings.Contains(string(data), ";1001;Excluded;group") {
+		t.Fatalf("CSV missing exclusion row: %s (%v)", data, err)
+	}
+	c.processRendered(Link{URL: "http://outside.invalid/", Follow: true})
+	select {
+	case res := <-c.resultCh:
+		t.Fatalf("outside scope was logged as excluded: %+v", res)
+	default:
+	}
+	link.URL = server.URL + "/redirect"
+	c.processRendered(link)
+	res = <-c.resultCh
+	if res.brokenURL != server.URL+"/excluded" || res.errorMsg != "Excluded (already fetched)" || res.statusCode != 1001 {
+		t.Fatalf("unexpected redirect exclusion: %+v", res)
+	}
+	cfg.LogExcluded = false
+	c.processRendered(Link{URL: server.URL + "/excluded", Follow: true})
+	select {
+	case res := <-c.resultCh:
+		t.Fatalf("disabled logging emitted row: %+v", res)
+	default:
+	}
+}
+
 func TestProcessNonHTMLInitial(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

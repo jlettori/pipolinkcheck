@@ -45,6 +45,7 @@ func _() {
 	_ = x[errCodeCloudflare527-527]
 	_ = x[errCodeCloudflare530-530]
 	_ = x[errCodeLinkedInDenied-999]
+	_ = x[errCodeExcluded-1001]
 	_ = x[errCodeRequestFailed-1002]
 	_ = x[errCodeProcessingPanic-1003]
 }
@@ -89,6 +90,7 @@ var _ErrorCode_map = map[ErrorCode]string{
 	527:  _ErrorCode_name[592:605],
 	530:  _ErrorCode_name[605:621],
 	999:  _ErrorCode_name[621:648],
+	1001: "Excluded",
 	1002: _ErrorCode_name[648:687],
 	1003: _ErrorCode_name[687:715],
 }

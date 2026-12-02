@@ -47,8 +47,9 @@ const (
 	errCodeLinkedInDenied                ErrorCode = 999                                      // LinkedIn denied the request
 
 	// Internal error codes written to the CSV "Status Code" column when a link
-	// fails before an HTTP response is received. They live in the 1001-1099
+	// is excluded or fails before an HTTP response is received. They live in the 1001-1099
 	// range so they can never collide with real HTTP status codes.
+	errCodeExcluded        ErrorCode = 1001 // Excluded
 	errCodeRequestFailed   ErrorCode = 1002 // the HTTP request could not be completed
 	errCodeProcessingPanic ErrorCode = 1003 // processing the link panicked
 )

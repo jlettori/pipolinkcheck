@@ -13,15 +13,15 @@ import (
 
 // BrokenLink holds the data written to the CSV output for each checked resource.
 // Broken links have broken=true; visited links emitted under -log-all have
-// broken=false and no error message.
+// broken=false; excluded links may carry an explanatory message.
 type BrokenLink struct {
 	mimeType   string    // MIME type of the response, or "unknown" when no response was received.
-	statusCode ErrorCode // HTTP status code, or an internal error code (1002-1003) when no response was received.
+	statusCode ErrorCode // HTTP status code, or an internal code (1001-1003).
 	sourcePage string    // page the link was found on.
 	linkName   string    // visible text, or alt/title attribute, of the link.
 	selector   string    // CSS-like path identifying the element's location on the page.
 	brokenURL  string    // URL that was checked.
-	errorMsg   string    // human-readable description of the failure (empty when not broken).
+	errorMsg   string    // human-readable description of a failure or exclusion.
 	group      string    // page-derived group value, or "" when not configured/unmatched.
 	broken     bool      // true when the link failed validation; false for a merely visited link.
 }

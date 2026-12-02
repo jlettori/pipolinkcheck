@@ -110,6 +110,32 @@ func TestNewConfigLogAll(t *testing.T) {
 	}
 }
 
+func TestLogExcludedConfiguration(t *testing.T) {
+	cfg := defaultConfig()
+	if cfg.LogExcluded {
+		t.Fatal("LogExcluded should be disabled by default")
+	}
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("log-excluded = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyConfigFile(cfg, path); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.LogExcluded {
+		t.Fatal("TOML did not enable LogExcluded")
+	}
+	if err := newFlagSet(cfg).Parse([]string{"-log-excluded=false"}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LogExcluded {
+		t.Fatal("flag did not override TOML")
+	}
+	if err := newFlagSet(cfg).Parse([]string{"-log-excluded"}); err != nil || !cfg.LogExcluded {
+		t.Fatalf("flag did not enable LogExcluded: %v", err)
+	}
+}
+
 func TestNewConfigAllowedDefaultIsRoot(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()

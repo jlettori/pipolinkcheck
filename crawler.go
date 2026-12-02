@@ -354,6 +354,39 @@ func (c *Crawler) reportVisited(link Link, mimeType string, statusCode int) {
 	}
 }
 
+func (c *Crawler) reportExcluded(link Link, fetched bool) {
+	if !c.cfg.LogExcluded || c.resultCh == nil {
+		return
+	}
+	message := statusMessage(errCodeExcluded)
+	if fetched {
+		message += " (already fetched)"
+	}
+	c.resultCh <- BrokenLink{
+		sourcePage: link.SourcePage,
+		mimeType:   "unknown",
+		brokenURL:  link.URL,
+		statusCode: errCodeExcluded,
+		errorMsg:   message,
+		linkName:   link.LinkName,
+		selector:   link.Selector,
+		group:      link.Group,
+	}
+}
+
+func (c *Crawler) isExcluded(targetURL string) bool {
+	target, err := url.Parse(targetURL)
+	if err != nil {
+		return false
+	}
+	for i := range c.cfg.excludedURL {
+		if urlMatchesPrefix(target, &c.cfg.excludedURL[i]) {
+			return true
+		}
+	}
+	return false
+}
+
 // isAllowed determines if a given URL is permitted based on allowed and excluded URL prefix lists.
 func (c *Crawler) isAllowed(targetURL string) bool {
 	target, err := url.Parse(targetURL)
@@ -361,10 +394,8 @@ func (c *Crawler) isAllowed(targetURL string) bool {
 		return false
 	}
 
-	for i := range c.cfg.excludedURL {
-		if urlMatchesPrefix(target, &c.cfg.excludedURL[i]) {
-			return false
-		}
+	if c.isExcluded(targetURL) {
+		return false
 	}
 
 	for i := range c.cfg.allowedURL {
@@ -395,6 +426,9 @@ func (c *Crawler) processRendered(link Link) {
 	}
 
 	if c.cfg.NoExternal && !c.isAllowed(link.URL) {
+		if c.isExcluded(link.URL) {
+			c.reportExcluded(link, false)
+		}
 		return
 	}
 
@@ -425,14 +459,18 @@ func (c *Crawler) processRendered(link Link) {
 		return
 	}
 
-	// A redirect that lands outside the allowed prefixes (or on an excluded
-	// one) is a scope decision, not a fault: skip it silently, no CSV row, no
-	// MIME record, and no links parsed from the redirect target.
 	if res.finalURL != "" && res.finalURL != link.URL && !c.isAllowed(res.finalURL) {
+		if c.isExcluded(res.finalURL) {
+			link.URL = res.finalURL
+			c.reportExcluded(link, true)
+		}
 		return
 	}
 
 	c.stats.For(link.Group).RecordMime(mimeType)
+	if link.Follow && c.isExcluded(link.URL) {
+		c.reportExcluded(link, true)
+	}
 	c.reportVisited(link, mimeType, statusCode)
 
 	if !link.Follow {

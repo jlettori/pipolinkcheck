@@ -79,6 +79,7 @@ type Config struct {
 	GroupRegex    string // case-insensitive regex extracting the group value from the selected text.
 	Verbose       bool   // enables detailed logging output.
 	LogAll        bool   // logs every visited link in the CSV result, not only broken ones.
+	LogExcluded   bool   // logs explicitly excluded URLs in the CSV result.
 	InsecureTLS   bool   // skips TLS certificate verification.
 	NoExternal    bool   // skips checking links outside the allowed prefixes.
 	RenderTabs    int    // number of Chrome tabs rendering pages concurrently.
@@ -207,6 +208,7 @@ func applyConfigFile(cfg *Config, path string) error {
 		UserAgent     *string `toml:"user-agent"`
 		Verbose       *bool   `toml:"verbose"`
 		LogAll        *bool   `toml:"log-all"`
+		LogExcluded   *bool   `toml:"log-excluded"`
 		InsecureTLS   *bool   `toml:"insecure-tls"`
 		NoExternal    *bool   `toml:"no-external"`
 		RenderTabs    *int    `toml:"render-tabs"`
@@ -245,6 +247,9 @@ func applyConfigFile(cfg *Config, path string) error {
 	}
 	if file.LogAll != nil {
 		cfg.LogAll = *file.LogAll
+	}
+	if file.LogExcluded != nil {
+		cfg.LogExcluded = *file.LogExcluded
 	}
 	if file.InsecureTLS != nil {
 		cfg.InsecureTLS = *file.InsecureTLS
@@ -300,6 +305,7 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs.StringVar(&cfg.UserAgent, "user-agent", cfg.UserAgent, "User-Agent header sent with every request")
 	fs.BoolVar(&cfg.Verbose, "verbose", cfg.Verbose, "detailed logging output for debugging and monitoring purposes")
 	fs.BoolVar(&cfg.LogAll, "log-all", cfg.LogAll, "log every visited link in the CSV result, not only broken ones")
+	fs.BoolVar(&cfg.LogExcluded, "log-excluded", cfg.LogExcluded, "log explicitly excluded URLs in the CSV result")
 	fs.BoolVar(&cfg.InsecureTLS, "insecure-tls", cfg.InsecureTLS, "skips TLS certificate verification (not recommended)")
 	fs.BoolVar(&cfg.NoExternal, "no-external", cfg.NoExternal, "skips checking links outside the allowed prefixes")
 	fs.IntVar(&cfg.RenderTabs, "render-tabs", cfg.RenderTabs, fmt.Sprintf("Number of Chrome tabs used concurrently (0 for default %d)", defaultRenderTabs))

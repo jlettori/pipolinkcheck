@@ -93,6 +93,8 @@ Options:
     	skips TLS certificate verification (not recommended)
   -log-all
     	log every visited link in the CSV result, not only broken ones
+  -log-excluded
+    	log explicitly excluded URLs in the CSV result
   -login
     	open Chrome to the base URL for manual login, then exit
   -maxlinks int
@@ -129,6 +131,7 @@ Options:
 | `-user-agent` | `Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)` | User-Agent header sent with each request |
 | `-verbose` | `true` | Log every crawled URL; use `-verbose=false` to silence |
 | `-log-all` | `false` | Write every visited link to the CSV result, not only broken ones; the summary CSV is unchanged |
+| `-log-excluded` | `false` | Write explicitly excluded URLs to the CSV with code `1001`; they are not counted as errors |
 | `-insecure-tls` | `false` | Skip TLS certificate verification (only for self-signed sites; not recommended) |
 | `-no-external` | `false` | Skip checking links outside the allowed prefixes |
 | `-render-tabs` | `4` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 4) |
@@ -140,6 +143,11 @@ Options:
 Scope options control link checking, not Chrome's network access: redirects and
 page subresources can contact other hosts before scope is checked. Use network
 isolation when crawling untrusted sites.
+
+Exclusions prevent following matching pages; with `-no-external` they also prevent
+checking matching links. Otherwise an excluded page may be checked before being
+skipped. A `1001` row marked `already fetched` indicates this or an excluded
+redirect destination; URLs outside the allowed scope alone are not logged.
 
 Chrome cannot share a profile directory with another running browser. Close the
 browser using that profile or specify a separate `-chrome-profile` directory.
