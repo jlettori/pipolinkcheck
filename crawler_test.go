@@ -525,6 +525,58 @@ func TestRunWithLogAllWritesAllVisitedLinksToCSV(t *testing.T) {
 	}
 }
 
+func TestRunGroupingUsesSourceForRowsAndTargetForDiscovery(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		switch r.URL.Path {
+		case "/":
+			fmt.Fprint(w, `<span id="client">A</span><a href="/next">next</a><a href="/broken">broken</a>`)
+		case "/next":
+			fmt.Fprint(w, `<span id="client">B</span><a href="/child">child</a>`)
+		case "/broken":
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `<span id="client">B</span>`)
+		default:
+			fmt.Fprint(w, `<span id="client">C</span>`)
+		}
+	}))
+	defer server.Close()
+	cfg, err := NewConfigWithOptions(&Config{BaseURL: server.URL + "/", AllowedURLs: server.URL, MaxReqs: 1000, Workers: 2, OutputFile: t.TempDir() + "/report.csv", GroupSelector: "#client", GroupRegex: `([A-Z])`, LogAll: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mustNewCrawler(t, cfg)
+	if err := c.Run(); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	records, err := readCSV(cfg.OutputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"/next": "A", "/broken": "A", "/child": "B"}
+	for _, row := range records[1:] {
+		for path, group := range want {
+			if row[4] == server.URL+path {
+				if row[7] != group {
+					t.Errorf("%s group = %q; want %q", path, row[7], group)
+				}
+				delete(want, path)
+			}
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("missing rows: %v", want)
+	}
+	summary, err := os.ReadFile(cfg.SummaryFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(summary), "A;Errors") {
+		t.Errorf("summary missing source-group error: %s", summary)
+	}
+}
+
 func TestRunWithGroupingWritesGroupedCSVAndSummary(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")

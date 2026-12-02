@@ -399,14 +399,6 @@ func (c *Crawler) processRendered(link Link) {
 		return
 	}
 
-	// The fetched page's own group takes over only when it defines one;
-	// error pages and other pages without the group element must not wipe the
-	// group inherited from the source page, or a broken link would be reported
-	// and counted under the empty group while its "Links enqueued" row sits
-	// under the source page's group.
-	if res.group != "" {
-		link.Group = res.group
-	}
 	mimeType := c.mimeType(res.contentType)
 	statusCode := res.statusCode
 	if statusCode == http.StatusTooManyRequests {
@@ -443,7 +435,11 @@ func (c *Crawler) processRendered(link Link) {
 	}
 
 	if mimeType == "text/html" {
-		page := NewHTMLPageWithGroup(c, strings.NewReader(res.body), link.URL, link.Group)
+		pageGroup := link.Group
+		if res.group != "" {
+			pageGroup = res.group
+		}
+		page := NewHTMLPageWithGroup(c, strings.NewReader(res.body), link.URL, pageGroup)
 		page.ExtractLinks()
 	} else if link.SourcePage == "" {
 		c.reportError(link, mimeType, ErrorCode(statusCode), "initial URL is not an HTML page")
