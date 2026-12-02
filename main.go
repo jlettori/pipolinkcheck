@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -37,7 +38,7 @@ func main() {
 	// The first interrupt cancels the crawl so in-flight requests are dropped
 	// and buffered CSV rows are flushed; a second interrupt is left to the
 	// default handler, which kills the process immediately.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := interruptContext()
 	defer stop()
 
 	if cfg.Login {
@@ -50,8 +51,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "failed to open base URL: %v\n", err)
 		}
 		fmt.Fprintln(os.Stderr, "Chrome opened. Complete login, then press Enter to save and close.")
-		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		waitForEnter(ctx, os.Stdin)
 		renderer.Close()
+		if ctx.Err() != nil {
+			os.Exit(abortExitCode)
+		}
 		os.Exit(0)
 	}
 
@@ -79,6 +83,37 @@ func main() {
 	if runErr != nil {
 		fmt.Fprintf(os.Stderr, "crawl aborted: %v\n", runErr)
 		os.Exit(abortExitCode)
+	}
+}
+
+func interruptContext() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		select {
+		case <-signals:
+			signal.Stop(signals)
+			cancel()
+		case <-ctx.Done():
+			signal.Stop(signals)
+		}
+	}()
+	return ctx, func() {
+		signal.Stop(signals)
+		cancel()
+	}
+}
+
+func waitForEnter(ctx context.Context, input io.Reader) {
+	done := make(chan struct{})
+	go func() {
+		_, _ = bufio.NewReader(input).ReadString('\n')
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
 	}
 }
 
