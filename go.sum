@@ -1,8 +1,10 @@
-github.com/chromedp/cdproto v0.160.12 h1:fwTiBVrjGGVAUo2YDqdbfwYnKqpGcUXvy6e2aMfWwHQ=
-github.com/chromedp/cdproto v0.160.12/go.mod h1:h68JaIuFr9o3yiayxEYhBdvaxgYO3shDrPSYhNlyfu0=
-github.com/chromedp/chromedp v0.24.1 h1:RkHAMDYEv7AlMStafKA97fope7gPdCwS2G3d7E4Aqmk=
-github.com/chromedp/chromedp v0.24.1/go.mod h1:o9EBg6rB57R25JMXR6QMIHdik4D2hiMXM0bZae58RIk=
+github.com/chromedp/cdproto v0.160.13 h1:Rg4JQnS4zDOkRGKeYo7sNx/U5+hkffHvlPzhjYEYXME=
+github.com/chromedp/cdproto v0.160.13/go.mod h1:h68JaIuFr9o3yiayxEYhBdvaxgYO3shDrPSYhNlyfu0=
+github.com/chromedp/chromedp v0.24.2 h1:0hN2ipWO4aKdog1g9Hc1D1hq1YjPkBmAJnb+NJMiL60=
+github.com/chromedp/chromedp v0.24.2/go.mod h1:o9EBg6rB57R25JMXR6QMIHdik4D2hiMXM0bZae58RIk=
 github.com/go-json-experiment/json v1.27.2 h1:rZIyqYh+Qq+nEa+Y5iwohr8h7G/MfLJqu2CD4/ZONqM=
 github.com/go-json-experiment/json v1.27.2/go.mod h1:tphK2c80bpPhMOI4v6bIc2xWywPfbqi1Z06+RcrMkDg=
+github.com/pelletier/go-toml/v2 v2.4.3 h1:GTRvJQutkOSftxIFD5xw9aepkYNuPWmVJpffdDPYVpY=
+github.com/pelletier/go-toml/v2 v2.4.3/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
 golang.org/x/net v0.63.0 h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0=
 golang.org/x/net v0.63.0/go.mod h1:15JLg3IX1bLjHK264EZQEbIpTiR/KVLuo9CTRWd0pig=

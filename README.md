@@ -79,6 +79,8 @@ Options:
     	Base URL to start crawling from (default "https://example.com/")
   -chrome-profile string
     	Chrome user data directory for persistent cookies/login
+  -config string
+    	TOML configuration file supplying default values for the options (command-line flags take precedence)
   -excluded string
     	Comma-separated list of excluded URL prefixes
   -group-regex string
@@ -133,6 +135,34 @@ Options:
 | `-chrome-profile` | *auto-detected* | Chrome user data directory used to persist cookies/login |
 | `-headed` | `false` | Show the Chrome window (use for manual SAML/login) |
 | `-login` | `false` | Open Chrome at the base URL for manual login, then exit |
+| `-config` | *(none)* | TOML configuration file supplying default values for the options (command-line flags take precedence) |
+
+### Configuration file
+
+Instead of passing everything on the command line, provide a TOML file with
+`-config`. Keys mirror the flag names (without the leading dash); unknown keys
+are rejected, and any option not set in the file keeps its built-in default.
+Command-line flags still override file values. The `allowed` and `excluded`
+keys accept either a single comma-separated string or an array of prefixes.
+
+```toml
+# pipolinkcheck.toml
+base = "https://example.com/"
+maxreqs = 10
+output = "results.csv"
+log-all = true
+user-agent = "MyBot/1.0"
+
+# allowed and excluded: comma-separated string or array of prefixes
+allowed = ["https://example.com", "/docs"]
+excluded = "https://example.com/private, /admin"
+```
+
+```bash
+pipolinkcheck -config pipolinkcheck.toml
+# values from the file, with -maxreqs overriding it:
+pipolinkcheck -config pipolinkcheck.toml -maxreqs 15
+```
 
 Any option listed under `Options` may also be set programmatically via
 `NewConfigWithOptions` (see `config.go`) when embedding the crawler in your own

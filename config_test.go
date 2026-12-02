@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -473,6 +474,201 @@ func TestNewConfigWithOptionsRejectsNonHTTPBaseURL(t *testing.T) {
 	for _, base := range []string{"example.com", "ftp://example.com", "https://"} {
 		if _, err := NewConfigWithOptions(&Config{BaseURL: base}); !errors.Is(err, errInvalidBaseURL) {
 			t.Errorf("NewConfigWithOptions(BaseURL=%q) error = %v; want %v", base, err, errInvalidBaseURL)
+		}
+	}
+}
+
+func TestNewConfigFromTOMLFile(t *testing.T) {
+	saveArgs := os.Args
+	defer func() { os.Args = saveArgs }()
+
+	path := filepath.Join("testdata", "config.toml")
+
+	os.Args = []string{"linkcheck", "-config", path}
+
+	cfg, err := NewConfig()
+	if err != nil {
+		t.Fatalf("NewConfig() unexpected error: %v", err)
+	}
+
+	if cfg.BaseURL != "https://toml.example.com/" {
+		t.Errorf("BaseURL = %q; want %q", cfg.BaseURL, "https://toml.example.com/")
+	}
+	if cfg.MaxReqs != 7 {
+		t.Errorf("MaxReqs = %d; want 7", cfg.MaxReqs)
+	}
+	if !cfg.LogAll {
+		t.Error("LogAll = false; want true from config file")
+	}
+	if cfg.OutputFile != "/tmp/toml-results.csv" {
+		t.Errorf("OutputFile = %q; want %q", cfg.OutputFile, "/tmp/toml-results.csv")
+	}
+	// Unset keys keep their built-in defaults.
+	if cfg.UserAgent != defaultUserAgent {
+		t.Errorf("UserAgent = %q; want default %q", cfg.UserAgent, defaultUserAgent)
+	}
+}
+
+func TestNewConfigTOMLFileOverriddenByFlags(t *testing.T) {
+	saveArgs := os.Args
+	defer func() { os.Args = saveArgs }()
+
+	os.Args = []string{
+		"linkcheck", "-config", filepath.Join("testdata", "config.toml"),
+		"-maxreqs", "12",
+	}
+
+	cfg, err := NewConfig()
+	if err != nil {
+		t.Fatalf("NewConfig() unexpected error: %v", err)
+	}
+
+	if cfg.BaseURL != "https://toml.example.com/" {
+		t.Errorf("BaseURL = %q; want %q from config file", cfg.BaseURL, "https://toml.example.com/")
+	}
+	if cfg.MaxReqs != 12 {
+		t.Errorf("MaxReqs = %d; want 12 from command line", cfg.MaxReqs)
+	}
+}
+
+func TestApplyConfigFileErrors(t *testing.T) {
+	t.Run("missing file", func(t *testing.T) {
+		if err := applyConfigFile(&Config{}, filepath.Join(t.TempDir(), "absent.toml")); err == nil {
+			t.Error("applyConfigFile() expected error for missing file, got nil")
+		}
+	})
+	t.Run("unknown key", func(t *testing.T) {
+		if err := applyConfigFile(&Config{}, filepath.Join("testdata", "config-unknown-key.toml")); err == nil {
+			t.Error("applyConfigFile() expected error for unknown key, got nil")
+		}
+	})
+	t.Run("wrong type", func(t *testing.T) {
+		if err := applyConfigFile(&Config{}, filepath.Join("testdata", "config-wrong-type.toml")); err == nil {
+			t.Error("applyConfigFile() expected error for wrong value type, got nil")
+		}
+	})
+}
+
+func TestNewConfigMultipleAllowedAndExcludedURLs(t *testing.T) {
+	saveArgs := os.Args
+	defer func() { os.Args = saveArgs }()
+
+	t.Run("command line", func(t *testing.T) {
+		os.Args = []string{
+			"linkcheck",
+			"-base", "https://example.com",
+			"-allowed", " https://example.com , /docs , https://sub.example.com/,",
+			"-excluded", "https://example.com/private, /admin ,https://third-party.net,",
+		}
+
+		cfg, err := NewConfig()
+		if err != nil {
+			t.Fatalf("NewConfig() unexpected error: %v", err)
+		}
+
+		wantAllowed := []string{
+			"https://example.com",
+			"https://example.com/docs",
+			"https://sub.example.com/",
+		}
+		if len(cfg.allowedURL) != len(wantAllowed) {
+			t.Fatalf("allowedURL length = %d; want %d", len(cfg.allowedURL), len(wantAllowed))
+		}
+		for i := range wantAllowed {
+			if got := cfg.allowedURL[i].String(); got != wantAllowed[i] {
+				t.Errorf("allowedURL[%d] = %q; want %q", i, got, wantAllowed[i])
+			}
+		}
+
+		wantExcluded := []string{
+			"https://example.com/private",
+			"https://example.com/admin",
+			"https://third-party.net",
+		}
+		if len(cfg.excludedURL) != len(wantExcluded) {
+			t.Fatalf("excludedURL length = %d; want %d", len(cfg.excludedURL), len(wantExcluded))
+		}
+		for i := range wantExcluded {
+			if got := cfg.excludedURL[i].String(); got != wantExcluded[i] {
+				t.Errorf("excludedURL[%d] = %q; want %q", i, got, wantExcluded[i])
+			}
+		}
+	})
+
+	t.Run("TOML file", func(t *testing.T) {
+		os.Args = []string{"linkcheck", "-config", filepath.Join("testdata", "config-urls.toml")}
+
+		cfg, err := NewConfig()
+		if err != nil {
+			t.Fatalf("NewConfig() unexpected error: %v", err)
+		}
+
+		wantAllowed := []string{
+			"https://example.com",
+			"https://example.com/docs",
+			"https://sub.example.com/",
+		}
+		if len(cfg.allowedURL) != len(wantAllowed) {
+			t.Fatalf("allowedURL length = %d; want %d", len(cfg.allowedURL), len(wantAllowed))
+		}
+		for i := range wantAllowed {
+			if got := cfg.allowedURL[i].String(); got != wantAllowed[i] {
+				t.Errorf("allowedURL[%d] = %q; want %q", i, got, wantAllowed[i])
+			}
+		}
+
+		wantExcluded := []string{
+			"https://example.com/private",
+			"https://example.com/admin",
+			"https://third-party.net/",
+		}
+		if len(cfg.excludedURL) != len(wantExcluded) {
+			t.Fatalf("excludedURL length = %d; want %d", len(cfg.excludedURL), len(wantExcluded))
+		}
+		for i := range wantExcluded {
+			if got := cfg.excludedURL[i].String(); got != wantExcluded[i] {
+				t.Errorf("excludedURL[%d] = %q; want %q", i, got, wantExcluded[i])
+			}
+		}
+	})
+}
+
+func TestNewConfigTOMLAllowedExcludedArrays(t *testing.T) {
+	saveArgs := os.Args
+	defer func() { os.Args = saveArgs }()
+
+	os.Args = []string{"linkcheck", "-config", filepath.Join("testdata", "config-urls-array.toml")}
+
+	cfg, err := NewConfig()
+	if err != nil {
+		t.Fatalf("NewConfig() unexpected error: %v", err)
+	}
+
+	wantAllowed := []string{
+		"https://example.com",
+		"https://example.com/docs",
+		"https://sub.example.com/",
+	}
+	if len(cfg.allowedURL) != len(wantAllowed) {
+		t.Fatalf("allowedURL length = %d; want %d", len(cfg.allowedURL), len(wantAllowed))
+	}
+	for i := range wantAllowed {
+		if got := cfg.allowedURL[i].String(); got != wantAllowed[i] {
+			t.Errorf("allowedURL[%d] = %q; want %q", i, got, wantAllowed[i])
+		}
+	}
+
+	wantExcluded := []string{
+		"https://example.com/private",
+		"https://example.com/admin",
+		"https://third-party.net/",
+	}
+	if len(cfg.excludedURL) != len(wantExcluded) {
+		t.Fatalf("excludedURL length = %d; want %d", len(cfg.excludedURL), len(wantExcluded))
+	}
+	for i := range wantExcluded {
+		if got := cfg.excludedURL[i].String(); got != wantExcluded[i] {
+			t.Errorf("excludedURL[%d] = %q; want %q", i, got, wantExcluded[i])
 		}
 	}
 }

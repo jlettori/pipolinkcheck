@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // Defaults and bounds used to configure a crawl.
@@ -89,8 +92,21 @@ type Config struct {
 }
 
 // NewConfig parses command-line flags and returns a populated Config.
+// The optional -config flag names a TOML file whose keys mirror the flag
+// names; its values act as defaults, and command-line flags still override
+// them. NewConfigWithOptions applies the validation and the derived defaults.
 func NewConfig() (*Config, error) {
-	cfg := &Config{}
+	cfg := defaultConfig()
+
+	// Extract only -config, so the file's values can become the flag
+	// defaults before the full flag set is parsed.
+	configFile := findFlagValue(os.Args[1:], "config")
+	if configFile != "" {
+		if err := applyConfigFile(cfg, configFile); err != nil {
+			return nil, err
+		}
+	}
+
 	fs := newFlagSet(cfg)
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		return nil, err
@@ -102,8 +118,165 @@ func NewConfig() (*Config, error) {
 	return NewConfigWithOptions(cfg)
 }
 
+// defaultConfig returns a Config holding the built-in flag defaults, so a
+// -config file or command-line flags only override what they set.
+func defaultConfig() *Config {
+	return &Config{
+		BaseURL:       defaultBaseURL,
+		MaxReqs:       maxReqsPerSecond,
+		MaxLinks:      defaultMaxLinks,
+		UserAgent:     defaultUserAgent,
+		Verbose:       true,
+		RenderTabs:    defaultRenderTabs,
+		ChromeProfile: "",
+	}
+}
+
+// tomlStringList converts a TOML value — a single string or an array of
+// strings — into the comma-separated form the corresponding command-line flag
+// uses.
+func tomlStringList(value any) (string, error) {
+	switch v := value.(type) {
+	case string:
+		return v, nil
+	case []any:
+		items := make([]string, 0, len(v))
+		for i, item := range v {
+			s, ok := item.(string)
+			if !ok {
+				return "", fmt.Errorf("item %d is not a string", i)
+			}
+			items = append(items, s)
+		}
+		return strings.Join(items, ","), nil
+	default:
+		return "", errors.New("expected a string or an array of strings")
+	}
+}
+
+// applyConfigFile reads a TOML configuration file and copies its values into
+// cfg. Keys mirror the command-line flag names and unknown keys are rejected.
+// Only keys present in the file are applied, so flag defaults stay effective
+// for everything else. allowed and excluded accept either a single
+// comma-separated string or an array of prefixes.
+func applyConfigFile(cfg *Config, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("reading config file: %w", err)
+	}
+
+	var all map[string]any
+	if err := toml.Unmarshal(data, &all); err != nil {
+		return fmt.Errorf("parsing config file %s: %w", path, err)
+	}
+
+	// allowed and excluded are handled separately because they may be arrays;
+	// remove them so the strict struct decode below does not reject them.
+	var allowed, excluded any
+	if v, ok := all["allowed"]; ok {
+		allowed = v
+		delete(all, "allowed")
+	}
+	if v, ok := all["excluded"]; ok {
+		excluded = v
+		delete(all, "excluded")
+	}
+
+	if allowed != nil {
+		if cfg.AllowedURLs, err = tomlStringList(allowed); err != nil {
+			return fmt.Errorf("parsing config file %s: allowed: %w", path, err)
+		}
+	}
+	if excluded != nil {
+		if cfg.ExcludedURLs, err = tomlStringList(excluded); err != nil {
+			return fmt.Errorf("parsing config file %s: excluded: %w", path, err)
+		}
+	}
+
+	rest, err := toml.Marshal(all)
+	if err != nil {
+		return fmt.Errorf("parsing config file %s: %w", path, err)
+	}
+
+	var file struct {
+		BaseURL       *string `toml:"base"`
+		MaxReqs       *int    `toml:"maxreqs"`
+		Workers       *int    `toml:"workers"`
+		MaxLinks      *int    `toml:"maxlinks"`
+		OutputFile    *string `toml:"output"`
+		UserAgent     *string `toml:"user-agent"`
+		Verbose       *bool   `toml:"verbose"`
+		LogAll        *bool   `toml:"log-all"`
+		InsecureTLS   *bool   `toml:"insecure-tls"`
+		NoExternal    *bool   `toml:"no-external"`
+		RenderTabs    *int    `toml:"render-tabs"`
+		ChromeProfile *string `toml:"chrome-profile"`
+		GroupSelector *string `toml:"group-selector"`
+		GroupRegex    *string `toml:"group-regex"`
+		Headed        *bool   `toml:"headed"`
+		Login         *bool   `toml:"login"`
+	}
+	dec := toml.NewDecoder(bytes.NewReader(rest))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&file); err != nil {
+		return fmt.Errorf("parsing config file %s: %w", path, err)
+	}
+
+	if file.BaseURL != nil {
+		cfg.BaseURL = *file.BaseURL
+	}
+	if file.MaxReqs != nil {
+		cfg.MaxReqs = *file.MaxReqs
+	}
+	if file.Workers != nil {
+		cfg.Workers = *file.Workers
+	}
+	if file.MaxLinks != nil {
+		cfg.MaxLinks = *file.MaxLinks
+	}
+	if file.OutputFile != nil {
+		cfg.OutputFile = *file.OutputFile
+	}
+	if file.UserAgent != nil {
+		cfg.UserAgent = *file.UserAgent
+	}
+	if file.Verbose != nil {
+		cfg.Verbose = *file.Verbose
+	}
+	if file.LogAll != nil {
+		cfg.LogAll = *file.LogAll
+	}
+	if file.InsecureTLS != nil {
+		cfg.InsecureTLS = *file.InsecureTLS
+	}
+	if file.NoExternal != nil {
+		cfg.NoExternal = *file.NoExternal
+	}
+	if file.RenderTabs != nil {
+		cfg.RenderTabs = *file.RenderTabs
+	}
+	if file.ChromeProfile != nil {
+		cfg.ChromeProfile = *file.ChromeProfile
+	}
+	if file.GroupSelector != nil {
+		cfg.GroupSelector = *file.GroupSelector
+	}
+	if file.GroupRegex != nil {
+		cfg.GroupRegex = *file.GroupRegex
+	}
+	if file.Headed != nil {
+		cfg.Headed = *file.Headed
+	}
+	if file.Login != nil {
+		cfg.Login = *file.Login
+	}
+	return nil
+}
+
 // newFlagSet registers the command-line flags on a local FlagSet, leaving the
 // process-global flag.CommandLine untouched so tests can parse independently.
+// The current values of cfg serve as the flag defaults, so values loaded from
+// a -config file remain in effect unless overridden on the command line.
 func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs := flag.NewFlagSet(appPrefix, flag.ContinueOnError)
 	// NewConfig surfaces parse errors to main, which prints them together with
@@ -117,30 +290,54 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 		fs.PrintDefaults()
 	}
 
-	fs.StringVar(&cfg.BaseURL, "base", defaultBaseURL, "Base URL to start crawling from")
-	fs.StringVar(&cfg.AllowedURLs, "allowed", "", "Comma-separated list of allowed URL prefixes")
-	fs.StringVar(&cfg.ExcludedURLs, "excluded", "", "Comma-separated list of excluded URL prefixes")
-	fs.IntVar(&cfg.MaxReqs, "maxreqs", maxReqsPerSecond, "Maximum requests per second")
-	fs.IntVar(&cfg.Workers, "workers", 0, "Number of parallel workers (0 for auto-compute based on CPUs)")
-	fs.IntVar(&cfg.MaxLinks, "maxlinks", defaultMaxLinks, "Maximum number of unique links to crawl (0 for default)")
-	fs.StringVar(&cfg.OutputFile, "output", "", "Output CSV file path")
-	fs.StringVar(&cfg.UserAgent, "user-agent", defaultUserAgent, "User-Agent header sent with every request")
-	fs.BoolVar(&cfg.Verbose, "verbose", true, "detailed logging output for debugging and monitoring purposes")
-	fs.BoolVar(&cfg.LogAll, "log-all", false, "log every visited link in the CSV result, not only broken ones")
-	fs.BoolVar(&cfg.InsecureTLS, "insecure-tls", false, "skips TLS certificate verification (not recommended)")
-	fs.BoolVar(&cfg.NoExternal, "no-external", false, "skips checking links outside the allowed prefixes")
-	fs.IntVar(&cfg.RenderTabs, "render-tabs", defaultRenderTabs, fmt.Sprintf("Number of Chrome tabs used concurrently (0 for default %d)", defaultRenderTabs))
-	fs.StringVar(&cfg.ChromeProfile, "chrome-profile", "", "Chrome user data directory for persistent cookies/login")
-	fs.StringVar(&cfg.GroupSelector, "group-selector", "", "CSS selector whose text supplies the group value for a page")
-	fs.StringVar(&cfg.GroupRegex, "group-regex", "", "case-insensitive regex extracting the group value from the selector's text (first capture group, or the whole match)")
-	fs.BoolVar(&cfg.Headed, "headed", false, "show Chrome window (use for manual SAML/login)")
-	fs.BoolVar(&cfg.Login, "login", false, "open Chrome to the base URL for manual login, then exit")
+	fs.StringVar(&cfg.BaseURL, "base", cfg.BaseURL, "Base URL to start crawling from")
+	fs.StringVar(&cfg.AllowedURLs, "allowed", cfg.AllowedURLs, "Comma-separated list of allowed URL prefixes")
+	fs.StringVar(&cfg.ExcludedURLs, "excluded", cfg.ExcludedURLs, "Comma-separated list of excluded URL prefixes")
+	fs.IntVar(&cfg.MaxReqs, "maxreqs", cfg.MaxReqs, "Maximum requests per second")
+	fs.IntVar(&cfg.Workers, "workers", cfg.Workers, "Number of parallel workers (0 for auto-compute based on CPUs)")
+	fs.IntVar(&cfg.MaxLinks, "maxlinks", cfg.MaxLinks, "Maximum number of unique links to crawl (0 for default)")
+	fs.StringVar(&cfg.OutputFile, "output", cfg.OutputFile, "Output CSV file path")
+	fs.StringVar(&cfg.UserAgent, "user-agent", cfg.UserAgent, "User-Agent header sent with every request")
+	fs.BoolVar(&cfg.Verbose, "verbose", cfg.Verbose, "detailed logging output for debugging and monitoring purposes")
+	fs.BoolVar(&cfg.LogAll, "log-all", cfg.LogAll, "log every visited link in the CSV result, not only broken ones")
+	fs.BoolVar(&cfg.InsecureTLS, "insecure-tls", cfg.InsecureTLS, "skips TLS certificate verification (not recommended)")
+	fs.BoolVar(&cfg.NoExternal, "no-external", cfg.NoExternal, "skips checking links outside the allowed prefixes")
+	fs.IntVar(&cfg.RenderTabs, "render-tabs", cfg.RenderTabs, fmt.Sprintf("Number of Chrome tabs used concurrently (0 for default %d)", defaultRenderTabs))
+	fs.StringVar(&cfg.ChromeProfile, "chrome-profile", cfg.ChromeProfile, "Chrome user data directory for persistent cookies/login")
+	fs.StringVar(&cfg.GroupSelector, "group-selector", cfg.GroupSelector, "CSS selector whose text supplies the group value for a page")
+	fs.StringVar(&cfg.GroupRegex, "group-regex", cfg.GroupRegex, "case-insensitive regex extracting the group value from the selector's text (first capture group, or the whole match)")
+	fs.BoolVar(&cfg.Headed, "headed", cfg.Headed, "show Chrome window (use for manual SAML/login)")
+	fs.BoolVar(&cfg.Login, "login", cfg.Login, "open Chrome to the base URL for manual login, then exit")
+	// Accepted and documented here, but already applied by the -config
+	// lookup in NewConfig; re-registering it keeps it in the usage text.
+	var ignored string
+	fs.StringVar(&ignored, "config", "", "TOML configuration file supplying default values for the options (command-line flags take precedence)")
 	return fs
+}
+
+// findFlagValue returns the value of the named boolean-taking flag in args,
+// supporting both "-name value" and "-name=value" forms, or "" when absent.
+func findFlagValue(args []string, name string) string {
+	for i, arg := range args {
+		if arg == "-"+name || arg == "--"+name {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			return ""
+		}
+		if value, ok := strings.CutPrefix(arg, "-"+name+"="); ok {
+			return value
+		}
+		if value, ok := strings.CutPrefix(arg, "--"+name+"="); ok {
+			return value
+		}
+	}
+	return ""
 }
 
 // printUsage prints flag help to standard error.
 func printUsage() {
-	fs := newFlagSet(&Config{})
+	fs := newFlagSet(defaultConfig())
 	fs.SetOutput(os.Stderr)
 	fs.Usage()
 }

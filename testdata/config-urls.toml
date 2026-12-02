@@ -1,0 +1,5 @@
+# Multiple allowed and excluded URL prefixes.
+
+base = "https://example.com/"
+allowed = "https://example.com, /docs, https://sub.example.com/"
+excluded = "https://example.com/private, /admin, https://third-party.net/"

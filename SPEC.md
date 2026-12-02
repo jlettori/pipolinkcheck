@@ -30,6 +30,20 @@ A concurrent website crawler that discovers and reports broken links. It follows
 | `-chrome-profile` | string | *(auto-detected)* | Chrome user data directory for persistent cookies/login |
 | `-headed` | bool | `false` | Show the Chrome window (for manual SAML/login) |
 | `-login` | bool | `false` | Open Chrome at the base URL for manual login, then exit |
+| `-config` | string | *(empty)* | TOML configuration file supplying default values for the options (command-line flags take precedence) |
+
+### Configuration File
+
+`-config` names a TOML file whose keys mirror the flag names (without the
+leading dash), e.g. `base`, `maxreqs`, `log-all`, `user-agent`. Rules:
+
+- Values in the file become the defaults of the corresponding flags; any
+  option not present in the file keeps its built-in default.
+- Command-line flags always override file values.
+- Unknown keys and wrong value types are rejected with a parse error.
+- `allowed` and `excluded` accept either a single comma-separated string or an
+  array of prefixes.
+- Parsing uses `github.com/pelletier/go-toml/v2` with unknown-field detection.
 
 ---
 
@@ -54,7 +68,7 @@ type ErrorCode int
 
 ### `Config`
 
-All runtime configuration, populated from CLI flags or via `NewConfigWithOptions`.
+All runtime configuration, populated from a `-config` TOML file and CLI flags or via `NewConfigWithOptions`.
 
 ```go
 type Config struct {
@@ -127,7 +141,7 @@ type BrokenLink struct {
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `NewConfig` | `func NewConfig() (*Config, error)` | Parses CLI flags into a `Config`. |
+| `NewConfig` | `func NewConfig() (*Config, error)` | Loads the optional `-config` TOML file, parses CLI flags into a `Config`, and validates it. |
 | `NewConfigWithOptions` | `func NewConfigWithOptions(cfg *Config) (*Config, error)` | Creates a `Config` from provided values (for embedding). |
 
 ### Crawler
@@ -224,7 +238,7 @@ type BrokenLink struct {
 
 ```
 main()
- ├─ NewConfig()            parse CLI flags
+ ├─ NewConfig()            load -config TOML file, parse CLI flags
  ├─ newResultWriter()      open CSV output file
  ├─ NewCrawler(ctx, ...)   build crawler and Chrome renderer
  ├─ if -headed: open base URL, wait for login to land back in scope
