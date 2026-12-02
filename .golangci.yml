@@ -1,0 +1,11 @@
+version: "2"
+
+linters:
+  # Default linters (errcheck, govet, ineffassign, staticcheck, unused) stay on.
+  exclusions:
+    rules:
+      # Test code writes to buffers and stderr for setup and debugging;
+      # checking those errors adds noise without value.
+      - path: _test\.go
+        linters:
+          - errcheck

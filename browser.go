@@ -426,9 +426,8 @@ func (r *browserRenderer) fetchWithContext(ctx context.Context, targetURL string
 
 	var html, group string
 	if wantHTML {
-		if err := chromedp.Do(tabCtx, chromedp.WaitReady("body")); err != nil {
-			// Non-HTML resources may not have a body; ignore.
-		}
+		// Non-HTML resources may not have a body; ignore the error.
+		_ = chromedp.Do(tabCtx, chromedp.WaitReady("body"))
 		// Sleep for JS to settle, but wake immediately on cancellation.
 		if r.wait > 0 {
 			settle := time.NewTimer(r.wait)

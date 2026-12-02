@@ -124,16 +124,16 @@ func (st *Stats) Print(w io.Writer) {
 	totalErrors := st.totalErrors
 	st.mu.Unlock()
 
-	fmt.Fprintln(w)
-	fmt.Fprintln(w, statsRule)
-	fmt.Fprintln(w, "CRAWL STATISTICS")
-	fmt.Fprintln(w, statsRule)
+	_, _ = fmt.Fprintln(w)
+	_, _ = fmt.Fprintln(w, statsRule)
+	_, _ = fmt.Fprintln(w, "CRAWL STATISTICS")
+	_, _ = fmt.Fprintln(w, statsRule)
 
 	printResourcesByMime(w, resources)
 	printLinksEnqueued(w, linksEnqueued)
 	printErrors(w, errorsByMime, errorsByStatus, totalErrors)
 
-	fmt.Fprintln(w, statsRule)
+	_, _ = fmt.Fprintln(w, statsRule)
 }
 
 // PrintCSV writes a machine-readable summary to w, one row per counter with a
@@ -142,9 +142,7 @@ func (st *Stats) Print(w io.Writer) {
 func (st *Stats) PrintCSV(w io.Writer) {
 	st.mu.Lock()
 	groups := make(map[string]*Stats, len(st.groups)+1)
-	for group, child := range st.groups {
-		groups[group] = child
-	}
+	maps.Copy(groups, st.groups)
 	groups[""] = st
 	st.mu.Unlock()
 
@@ -184,33 +182,33 @@ func (st *Stats) PrintCSV(w io.Writer) {
 
 // printResourcesByMime prints the number of visited resources per MIME type.
 func printResourcesByMime(w io.Writer, resources map[string]int64) {
-	fmt.Fprintln(w, "\nVisited resources by MIME type")
+	_, _ = fmt.Fprintln(w, "\nVisited resources by MIME type")
 	total, width := printSortedCounts(w, resources)
-	fmt.Fprintf(w, "  %-*s %8d\n", labelWidth(width, "Total visited:"), "Total visited:", total)
+	_, _ = fmt.Fprintf(w, "  %-*s %8d\n", labelWidth(width, "Total visited:"), "Total visited:", total)
 }
 
 // printLinksEnqueued prints the total number of enqueued links.
 func printLinksEnqueued(w io.Writer, linksEnqueued int64) {
-	fmt.Fprintln(w, "\nLinks enqueued")
+	_, _ = fmt.Fprintln(w, "\nLinks enqueued")
 	width := labelWidth(0, "Total links:")
-	fmt.Fprintf(w, "  %-*s %8d\n", width, "Total links:", linksEnqueued)
+	_, _ = fmt.Fprintf(w, "  %-*s %8d\n", width, "Total links:", linksEnqueued)
 }
 
 // printErrors prints the breakdown of broken links by MIME type and by status code.
 func printErrors(w io.Writer, errorsByMime map[string]int64, errorsByStatus map[ErrorCode]int64, totalErrors int64) {
 	if totalErrors == 0 {
-		fmt.Fprintln(w, "\n0 broken link found.")
+		_, _ = fmt.Fprintln(w, "\n0 broken link found.")
 		return
 	}
 
-	fmt.Fprintln(w, "\nErrors by MIME type")
+	_, _ = fmt.Fprintln(w, "\nErrors by MIME type")
 	_, width := printSortedCounts(w, errorsByMime)
 	width = labelWidth(width, "Total errors:")
 
-	fmt.Fprintln(w, "\nErrors by status code")
+	_, _ = fmt.Fprintln(w, "\nErrors by status code")
 	printErrorsByStatus(w, errorsByStatus)
 
-	fmt.Fprintf(w, "\n  %-*s %8d\n", width, "Total errors:", totalErrors)
+	_, _ = fmt.Fprintf(w, "\n  %-*s %8d\n", width, "Total errors:", totalErrors)
 }
 
 // printErrorsByStatus prints the number of broken links per HTTP status code,
@@ -241,7 +239,7 @@ func printErrorsByStatus(w io.Writer, errorsByStatus map[ErrorCode]int64) {
 		if l := code.String(); !strings.HasPrefix(l, "ErrorCode(") {
 			label = l
 		}
-		fmt.Fprintf(w, "  %-6d %-*s %8d\n", code, width, label, n)
+		_, _ = fmt.Fprintf(w, "  %-6d %-*s %8d\n", code, width, label, n)
 	}
 }
 
@@ -268,7 +266,7 @@ func printSortedCounts[K cmp.Ordered](w io.Writer, m map[K]int64) (int64, int) {
 			continue
 		}
 		total += n
-		fmt.Fprintf(w, "  %-*v %8d\n", width, k, n)
+		_, _ = fmt.Fprintf(w, "  %-*v %8d\n", width, k, n)
 	}
 	return total, width
 }

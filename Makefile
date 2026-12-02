@@ -1,4 +1,4 @@
-.PHONY: test race fmt coverage build clean
+.PHONY: test race fmt lint coverage build clean
 
 test:
 	go test -coverprofile='coverage.out' -covermode=atomic ./...
@@ -8,6 +8,9 @@ race:
 
 fmt:
 	gofumpt -l -w .
+
+lint:
+	golangci-lint run ./...
 
 coverage:test
 	go tool cover -html=coverage.out -o coverage.html && \

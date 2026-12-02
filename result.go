@@ -46,7 +46,7 @@ func newResultWriter(filename string) (*resultWriter, error) {
 
 	// Write UTF-8 BOM so Excel recognizes the encoding
 	if _, err := file.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
-		file.Close()
+		_ = file.Close() // best-effort close on an error path
 		return nil, fmt.Errorf("failed to write BOM: %w", err)
 	}
 
@@ -55,13 +55,13 @@ func newResultWriter(filename string) (*resultWriter, error) {
 
 	err = w.Write([]string{"MIME Type", "Source Page", "Link Name", "Selector", "Link", "Status Code", "Error message", "Group"})
 	if err != nil {
-		file.Close()
+		_ = file.Close() // best-effort close on an error path
 		return nil, fmt.Errorf("failed to write CSV header: %w", err)
 	}
 	w.Flush()
 
 	if err := w.Error(); err != nil {
-		file.Close()
+		_ = file.Close() // best-effort close on an error path
 		return nil, fmt.Errorf("failed to flush CSV header: %w", err)
 	}
 
