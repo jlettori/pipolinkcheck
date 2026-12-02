@@ -58,6 +58,64 @@ func mustNewBrowser(t *testing.T) *browserRenderer {
 	return sharedTestBrowser
 }
 
+func TestRunReportsOperationalFailures(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer server.Close()
+	for _, kind := range []string{"browser", "result", "summary-create", "summary-write"} {
+		t.Run(kind, func(t *testing.T) {
+			cfg, err := NewConfigWithOptions(&Config{BaseURL: server.URL, OutputFile: t.TempDir() + "/out.csv", Workers: 2})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rw, err := newResultWriter(cfg.OutputFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			browser := sharedTestBrowser
+			switch kind {
+			case "browser":
+				browser = nil
+			case "result":
+				if err := rw.file.Close(); err != nil {
+					t.Fatal(err)
+				}
+			case "summary-create":
+				cfg.SummaryFile = t.TempDir()
+			case "summary-write":
+				if _, err := os.Stat("/dev/full"); err != nil {
+					t.Skip("/dev/full unavailable")
+				}
+				cfg.SummaryFile = "/dev/full"
+			}
+			c := NewCrawlerWithBrowser(context.Background(), cfg, rw, browser)
+			defer c.Close()
+			if err := c.Run(); err == nil {
+				t.Fatalf("%s failure was not reported", kind)
+			}
+		})
+	}
+}
+
+func TestCrawlerCloseReportsWriterFailure(t *testing.T) {
+	cfg, err := NewConfigWithOptions(&Config{BaseURL: "http://example.com", OutputFile: t.TempDir() + "/out.csv"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rw, err := newResultWriter(cfg.OutputFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := NewCrawlerWithBrowser(context.Background(), cfg, rw, sharedTestBrowser)
+	if err := rw.file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err == nil {
+		t.Fatal("close failure was not reported")
+	}
+}
+
 func TestNewCrawler(t *testing.T) {
 	cfg, err := NewConfigWithOptions(&Config{
 		BaseURL:     "https://example.com",

@@ -138,8 +138,8 @@ func (st *Stats) Print(w io.Writer) {
 
 // PrintCSV writes a machine-readable summary to w, one row per counter with a
 // Group column that is empty when no group selector was configured. Each group
-// is written in sorted order, with the empty group first.
-func (st *Stats) PrintCSV(w io.Writer) {
+// is written in sorted order, with the empty group first. It returns write errors.
+func (st *Stats) PrintCSV(w io.Writer) error {
 	st.mu.Lock()
 	groups := make(map[string]*Stats, len(st.groups)+1)
 	maps.Copy(groups, st.groups)
@@ -178,6 +178,7 @@ func (st *Stats) PrintCSV(w io.Writer) {
 		_ = cw.Write([]string{gcell, "Total errors", "", strconv.FormatInt(snap.totalErrors, 10)})
 	}
 	cw.Flush()
+	return cw.Error()
 }
 
 // printResourcesByMime prints the number of visited resources per MIME type.

@@ -78,11 +78,14 @@ func main() {
 	runErr := crawler.Run()
 	// Close explicitly rather than via defer: os.Exit below skips deferred
 	// calls, and the flush of buffered results must happen either way.
-	crawler.Close()
+	closeErr := crawler.Close()
 
-	if runErr != nil {
-		fmt.Fprintf(os.Stderr, "crawl aborted: %v\n", runErr)
-		os.Exit(abortExitCode)
+	if err := errors.Join(runErr, closeErr); err != nil {
+		fmt.Fprintf(os.Stderr, "crawl failed: %v\n", err)
+		if ctx.Err() != nil {
+			os.Exit(abortExitCode)
+		}
+		os.Exit(1)
 	}
 }
 

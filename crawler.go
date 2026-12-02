@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -20,6 +21,7 @@ type Crawler struct {
 	cfg          *Config          // holds the crawl configuration.
 	browser      *browserRenderer // Chrome renderer used for every page fetch.
 	browserOwned bool             // true when this crawler owns browser and must close it.
+	browserErr   error            // startup failure, if the renderer could not be created.
 	rateLimiter  *RateLimiter     // throttles requests to the configured rate.
 	resultW      *resultWriter    // writes broken-link records to the CSV output.
 	stats        *Stats           // accumulates crawl counters.
@@ -50,12 +52,9 @@ type Link struct {
 // Crawler.Close closes resultW; the caller must not close it separately.
 func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawler {
 	c := newCrawler(ctx, cfg, resultW)
-	// Chrome is the only crawling process: every page is fetched and rendered
-	// through it. A failed startup leaves browser nil; processRendered then
-	// reports each link as broken rather than silently falling back.
 	r, err := newBrowserRenderer(c.requestContext(), cfg.ChromeProfile, cfg.Headed, cfg.RenderTabs, cfg.InsecureTLS, cfg.UserAgent)
 	if err != nil {
-		log.Printf("failed to start Chrome renderer: %v", err)
+		c.browserErr = fmt.Errorf("failed to start Chrome renderer: %w", err)
 	} else {
 		c.browser = r
 		c.browserOwned = true
@@ -89,22 +88,29 @@ func newCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawle
 	}
 }
 
-// Close releases the crawler's underlying resources (rate limiter, Chrome, result writer).
-func (c *Crawler) Close() {
+// Close releases the crawler's resources and returns any result writer error.
+func (c *Crawler) Close() error {
 	c.rateLimiter.Stop()
 	if c.browser != nil && c.browserOwned {
 		c.browser.Close()
 	}
 	if err := c.resultW.Close(); err != nil {
-		log.Printf("failed to close result writer: %v", err)
+		return fmt.Errorf("failed to close result writer: %w", err)
 	}
+	return nil
 }
 
 // Run starts the worker goroutines, seeds the crawl, and blocks until all links
 // are processed. After Run returns the link and result channels are closed.
-// It returns the context error if the crawl was aborted by cancellation, in
-// which case results collected so far have still been flushed to disk.
+// It returns errors from cancellation, browser startup, and output. Results
+// collected before cancellation are flushed before it returns.
 func (c *Crawler) Run() error {
+	if c.browser == nil {
+		if c.browserErr != nil {
+			return errors.Join(c.requestContext().Err(), c.browserErr)
+		}
+		return errors.Join(c.requestContext().Err(), errors.New("chrome renderer not available"))
+	}
 	c.consumerWg.Go(func() {
 		for res := range c.resultCh {
 			c.resultW.writeBrokenLink(res)
@@ -128,24 +134,27 @@ func (c *Crawler) Run() error {
 	close(c.resultCh)
 	c.consumerWg.Wait()
 
+	c.resultW.flush()
+	var resultErr error
 	if err := c.resultW.Err(); err != nil {
-		log.Printf("result writer error: %v", err)
+		resultErr = fmt.Errorf("result writer error: %w", err)
 	}
 
 	summaryFile, err := os.Create(c.cfg.SummaryFile)
 	if err != nil {
-		log.Printf("Failed to create summary CSV file: %v", err)
-		c.stats.PrintCSV(os.Stdout)
-
-		return c.requestContext().Err()
+		_ = c.stats.PrintCSV(os.Stdout)
+		return errors.Join(c.requestContext().Err(), resultErr, fmt.Errorf("failed to create summary CSV file: %w", err))
 	}
 
-	c.stats.PrintCSV(io.MultiWriter(os.Stdout, summaryFile))
-	if err := summaryFile.Close(); err != nil {
-		log.Printf("failed to close summary CSV file: %v", err)
+	summaryErr := c.stats.PrintCSV(io.MultiWriter(summaryFile, os.Stdout))
+	closeErr := summaryFile.Close()
+	if summaryErr != nil {
+		summaryErr = fmt.Errorf("failed to write summary CSV file: %w", summaryErr)
 	}
-
-	return c.requestContext().Err()
+	if closeErr != nil {
+		closeErr = fmt.Errorf("failed to close summary CSV file: %w", closeErr)
+	}
+	return errors.Join(c.requestContext().Err(), resultErr, summaryErr, closeErr)
 }
 
 // sanitizeLog neutralises control characters in remote-controlled strings
