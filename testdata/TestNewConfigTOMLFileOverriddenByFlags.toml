@@ -1,0 +1,9 @@
+# Example pipolinkcheck configuration file.
+# Keys mirror the command-line flag names (without the leading dash);
+# command-line flags override these values.
+
+base = "https://toml.example.com/"
+allowed = "https://toml.example.com"
+maxreqs = 7
+log-all = true
+output = "/tmp/toml-results.csv"

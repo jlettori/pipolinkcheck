@@ -6,16 +6,23 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 )
 
+func configTestFile(t *testing.T) string {
+	t.Helper()
+	name := strings.NewReplacer("/", "_", " ", "_").Replace(t.Name())
+	return filepath.Join("testdata", name+".toml")
+}
+
 func TestNewConfigDefaults(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()
 
-	os.Args = []string{"linkcheck"}
+	os.Args = []string{"linkcheck", "-config", configTestFile(t)}
 
 	cfg, err := NewConfig()
 	if err != nil {
@@ -56,6 +63,7 @@ func TestNewConfigCustom(t *testing.T) {
 
 	os.Args = []string{
 		"linkcheck",
+		"-config", configTestFile(t),
 		"-base", "https://example.com",
 		"-allowed", "https://example.com,https://sub.example.com",
 		"-maxreqs", "20",
@@ -99,7 +107,7 @@ func TestNewConfigLogAll(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()
 
-	os.Args = []string{"linkcheck", "-log-all"}
+	os.Args = []string{"linkcheck", "-config", configTestFile(t), "-log-all"}
 
 	cfg, err := NewConfig()
 	if err != nil {
@@ -115,11 +123,7 @@ func TestLogExcludedConfiguration(t *testing.T) {
 	if cfg.LogExcluded {
 		t.Fatal("LogExcluded should be disabled by default")
 	}
-	path := filepath.Join(t.TempDir(), "config.toml")
-	if err := os.WriteFile(path, []byte("log-excluded = true\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := applyConfigFile(cfg, path); err != nil {
+	if err := applyConfigFile(cfg, configTestFile(t)); err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.LogExcluded {
@@ -140,7 +144,7 @@ func TestNewConfigAllowedDefaultIsRoot(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()
 
-	os.Args = []string{"linkcheck", "-base", "https://custom-base.com"}
+	os.Args = []string{"linkcheck", "-config", configTestFile(t), "-base", "https://custom-base.com"}
 
 	cfg, err := NewConfig()
 	if err != nil {
@@ -159,7 +163,7 @@ func TestNewConfigUnexpectedArgs(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()
 
-	os.Args = []string{"linkcheck", "extra-arg"}
+	os.Args = []string{"linkcheck", "-config", configTestFile(t), "extra-arg"}
 
 	_, err := NewConfig()
 	if err == nil {
@@ -171,7 +175,7 @@ func TestNewConfigFlagParseError(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()
 
-	os.Args = []string{"linkcheck", "-unknown-flag"}
+	os.Args = []string{"linkcheck", "-config", configTestFile(t), "-unknown-flag"}
 
 	_, err := NewConfig()
 	if err == nil {
@@ -363,7 +367,7 @@ func TestNewConfigInvalidBaseURL(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()
 
-	os.Args = []string{"linkcheck", "-base", "://invalid"}
+	os.Args = []string{"linkcheck", "-config", configTestFile(t), "-base", "://invalid"}
 	_, err := NewConfig()
 	if err == nil {
 		t.Fatal("NewConfig() expected error for invalid base URL, got nil")
@@ -461,7 +465,7 @@ func TestNewConfigHelp(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()
 
-	os.Args = []string{"pipolinkcheck", "-h"}
+	os.Args = []string{"pipolinkcheck", "-config", configTestFile(t), "-h"}
 	if _, err := NewConfig(); !errors.Is(err, flag.ErrHelp) {
 		t.Errorf("NewConfig(-h) error = %v; want %v", err, flag.ErrHelp)
 	}
@@ -510,7 +514,7 @@ func TestNewConfigFromTOMLFile(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()
 
-	path := filepath.Join("testdata", "config.toml")
+	path := configTestFile(t)
 
 	os.Args = []string{"linkcheck", "-config", path}
 
@@ -537,12 +541,76 @@ func TestNewConfigFromTOMLFile(t *testing.T) {
 	}
 }
 
+func checkConfigOptions(t *testing.T, cfg *Config, want Config, allowed, excluded []string) {
+	t.Helper()
+	got := *cfg
+	got.allowedURL = nil
+	got.excludedURL = nil
+	got.groupMatcher = nil
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("config = %+v; want %+v", got, want)
+	}
+	var gotAllowed, gotExcluded []string
+	for _, u := range cfg.allowedURL {
+		gotAllowed = append(gotAllowed, u.String())
+	}
+	for _, u := range cfg.excludedURL {
+		gotExcluded = append(gotExcluded, u.String())
+	}
+	if !reflect.DeepEqual(gotAllowed, allowed) || !reflect.DeepEqual(gotExcluded, excluded) {
+		t.Errorf("parsed URLs = %v, %v; want %v, %v", gotAllowed, gotExcluded, allowed, excluded)
+	}
+	if cfg.groupMatcher == nil || !cfg.groupMatcher.MatchString("CLIENT acme") {
+		t.Errorf("group matcher = %v; want case-insensitive match", cfg.groupMatcher)
+	}
+}
+
+func TestNewConfigAllOptions(t *testing.T) {
+	saveArgs := os.Args
+	defer func() { os.Args = saveArgs }()
+	os.Args = []string{"linkcheck", "-config", configTestFile(t)}
+	cfg, err := NewConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkConfigOptions(t, cfg, Config{
+		BaseURL: "https://toml.example.com/", AllowedURLs: "/docs,https://cdn.example.com/",
+		ExcludedURLs: "/private,https://other.example.com/", MaxReqs: 7, Workers: 3,
+		MaxLinks: 123, OutputFile: "toml.csv", SummaryFile: "toml.summary.csv",
+		UserAgent: "TomlBot/1.0", LogAll: true, LogExcluded: true, InsecureTLS: true,
+		NoExternal: true, RenderTabs: 6, ChromeProfile: "toml-profile",
+		GroupSelector: "#group", GroupRegex: `Client (\w+)`, Headed: true, Login: true,
+	}, []string{"https://toml.example.com/docs", "https://cdn.example.com/"},
+		[]string{"https://toml.example.com/private", "https://other.example.com/"})
+}
+
+func TestNewConfigAllOptionsOverridden(t *testing.T) {
+	saveArgs := os.Args
+	defer func() { os.Args = saveArgs }()
+	os.Args = []string{"linkcheck", "-config", configTestFile(t),
+		"-base", "https://flags.example.com/", "-allowed", "/public", "-excluded", "/secret",
+		"-maxreqs", "9", "-workers", "5", "-maxlinks", "456", "-output", "flags.csv",
+		"-user-agent", "FlagBot/1.0", "-verbose=true", "-log-all=false", "-log-excluded=false",
+		"-insecure-tls=false", "-no-external=false", "-render-tabs", "8", "-chrome-profile", "flag-profile",
+		"-group-selector", "#client", "-group-regex", `CLIENT (\w+)`, "-headed=false", "-login=false"}
+	cfg, err := NewConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkConfigOptions(t, cfg, Config{
+		BaseURL: "https://flags.example.com/", AllowedURLs: "/public", ExcludedURLs: "/secret",
+		MaxReqs: 9, Workers: 5, MaxLinks: 456, OutputFile: "flags.csv", SummaryFile: "flags.summary.csv",
+		UserAgent: "FlagBot/1.0", Verbose: true, RenderTabs: 8, ChromeProfile: "flag-profile",
+		GroupSelector: "#client", GroupRegex: `CLIENT (\w+)`,
+	}, []string{"https://flags.example.com/public"}, []string{"https://flags.example.com/secret"})
+}
+
 func TestNewConfigTOMLFileOverriddenByFlags(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()
 
 	os.Args = []string{
-		"linkcheck", "-config", filepath.Join("testdata", "config.toml"),
+		"linkcheck", "-config", configTestFile(t),
 		"-maxreqs", "12",
 	}
 
@@ -566,12 +634,12 @@ func TestApplyConfigFileErrors(t *testing.T) {
 		}
 	})
 	t.Run("unknown key", func(t *testing.T) {
-		if err := applyConfigFile(&Config{}, filepath.Join("testdata", "config-unknown-key.toml")); err == nil {
+		if err := applyConfigFile(&Config{}, configTestFile(t)); err == nil {
 			t.Error("applyConfigFile() expected error for unknown key, got nil")
 		}
 	})
 	t.Run("wrong type", func(t *testing.T) {
-		if err := applyConfigFile(&Config{}, filepath.Join("testdata", "config-wrong-type.toml")); err == nil {
+		if err := applyConfigFile(&Config{}, configTestFile(t)); err == nil {
 			t.Error("applyConfigFile() expected error for wrong value type, got nil")
 		}
 	})
@@ -584,6 +652,7 @@ func TestNewConfigMultipleAllowedAndExcludedURLs(t *testing.T) {
 	t.Run("command line", func(t *testing.T) {
 		os.Args = []string{
 			"linkcheck",
+			"-config", configTestFile(t),
 			"-base", "https://example.com",
 			"-allowed", " https://example.com , /docs , https://sub.example.com/,",
 			"-excluded", "https://example.com/private, /admin ,https://third-party.net,",
@@ -624,7 +693,7 @@ func TestNewConfigMultipleAllowedAndExcludedURLs(t *testing.T) {
 	})
 
 	t.Run("TOML file", func(t *testing.T) {
-		os.Args = []string{"linkcheck", "-config", filepath.Join("testdata", "config-urls.toml")}
+		os.Args = []string{"linkcheck", "-config", configTestFile(t)}
 
 		cfg, err := NewConfig()
 		if err != nil {
@@ -665,7 +734,7 @@ func TestNewConfigTOMLAllowedExcludedArrays(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()
 
-	os.Args = []string{"linkcheck", "-config", filepath.Join("testdata", "config-urls-array.toml")}
+	os.Args = []string{"linkcheck", "-config", configTestFile(t)}
 
 	cfg, err := NewConfig()
 	if err != nil {
