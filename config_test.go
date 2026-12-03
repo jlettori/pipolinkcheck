@@ -18,6 +18,35 @@ func configTestFile(t *testing.T) string {
 	return filepath.Join("testdata", name+".toml")
 }
 
+func TestSoft404Configuration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("soft-404-url = '/missing'\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultConfig()
+	if err := applyConfigFile(cfg, path); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Soft404URL != "/missing" {
+		t.Fatalf("TOML soft-404-url = %q", cfg.Soft404URL)
+	}
+	if err := newFlagSet(cfg).Parse([]string{"-soft-404-url", "/error?code=404"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewConfigWithOptions(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.soft404URL.String(); got != "https://example.com/error?code=404" {
+		t.Fatalf("resolved soft-404-url = %q", got)
+	}
+	for _, value := range []string{"http://[", "ftp://example.com/error", "/error#fragment"} {
+		cfg.Soft404URL = value
+		if _, err := NewConfigWithOptions(cfg); err == nil {
+			t.Errorf("accepted invalid soft-404-url %q", value)
+		}
+	}
+}
+
 func TestNewConfigDefaults(t *testing.T) {
 	saveArgs := os.Args
 	defer func() { os.Args = saveArgs }()

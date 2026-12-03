@@ -77,6 +77,7 @@ type Config struct {
 	SummaryFile   string // path of the summary CSV file.
 	GroupSelector string // CSS selector whose text supplies a page's group value.
 	GroupRegex    string // case-insensitive regex extracting the group value from the selected text.
+	Soft404URL    string // redirect destination that identifies a soft 404.
 	Verbose       bool   // enables detailed logging output.
 	LogAll        bool   // logs every visited link in the CSV result, not only broken ones.
 	LogExcluded   bool   // logs explicitly excluded URLs in the CSV result.
@@ -90,6 +91,7 @@ type Config struct {
 	allowedURL   []url.URL      // parsed allowed URL prefixes.
 	excludedURL  []url.URL      // parsed excluded URL prefixes.
 	groupMatcher *regexp.Regexp // compiled, case-insensitive group regex.
+	soft404URL   *url.URL       // resolved soft-404 destination, when configured.
 }
 
 // NewConfig parses command-line flags and returns a populated Config.
@@ -215,6 +217,7 @@ func applyConfigFile(cfg *Config, path string) error {
 		ChromeProfile *string `toml:"chrome-profile"`
 		GroupSelector *string `toml:"group-selector"`
 		GroupRegex    *string `toml:"group-regex"`
+		Soft404URL    *string `toml:"soft-404-url"`
 		Headed        *bool   `toml:"headed"`
 		Login         *bool   `toml:"login"`
 	}
@@ -269,6 +272,9 @@ func applyConfigFile(cfg *Config, path string) error {
 	if file.GroupRegex != nil {
 		cfg.GroupRegex = *file.GroupRegex
 	}
+	if file.Soft404URL != nil {
+		cfg.Soft404URL = *file.Soft404URL
+	}
 	if file.Headed != nil {
 		cfg.Headed = *file.Headed
 	}
@@ -312,6 +318,7 @@ func newFlagSet(cfg *Config) *flag.FlagSet {
 	fs.StringVar(&cfg.ChromeProfile, "chrome-profile", cfg.ChromeProfile, "Chrome user data directory for persistent cookies/login")
 	fs.StringVar(&cfg.GroupSelector, "group-selector", cfg.GroupSelector, "CSS selector whose text supplies the group value for a page")
 	fs.StringVar(&cfg.GroupRegex, "group-regex", cfg.GroupRegex, "case-insensitive regex extracting the group value from the selector's text (first capture group, or the whole match)")
+	fs.StringVar(&cfg.Soft404URL, "soft-404-url", cfg.Soft404URL, "redirect destination to report as a broken link (absolute URL or path relative to base)")
 	fs.BoolVar(&cfg.Headed, "headed", cfg.Headed, "show Chrome window (use for manual SAML/login)")
 	fs.BoolVar(&cfg.Login, "login", cfg.Login, "open Chrome to the base URL for manual login, then exit")
 	// Accepted and documented here, but already applied by the -config
@@ -362,6 +369,18 @@ func NewConfigWithOptions(cfg *Config) (*Config, error) {
 		return nil, fmt.Errorf("%w: missing host", errInvalidBaseURL)
 	}
 
+	var soft404URL *url.URL
+	if cfg.Soft404URL != "" {
+		soft404URL, err = url.Parse(cfg.Soft404URL)
+		if err != nil {
+			return nil, fmt.Errorf("invalid soft-404-url: %w", err)
+		}
+		soft404URL = baseURL.ResolveReference(soft404URL)
+		if (soft404URL.Scheme != "http" && soft404URL.Scheme != "https") || soft404URL.Host == "" || soft404URL.Fragment != "" {
+			return nil, fmt.Errorf("invalid soft-404-url: expected an HTTP(S) URL without a fragment")
+		}
+	}
+
 	if (cfg.GroupSelector == "") != (cfg.GroupRegex == "") {
 		return nil, fmt.Errorf("group-selector and group-regex must be provided together")
 	}
@@ -408,6 +427,7 @@ func NewConfigWithOptions(cfg *Config) (*Config, error) {
 		cfg.OutputFile = defaultOutputFileFromURL(cfg.BaseURL)
 	}
 	cfg.groupMatcher = groupMatcher
+	cfg.soft404URL = soft404URL
 	cfg.SummaryFile = summaryPathForOutput(cfg.OutputFile)
 	if cfg.ChromeProfile == "" {
 		cfg.ChromeProfile = defaultChromeProfileDir()

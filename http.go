@@ -5,6 +5,26 @@ import (
 	"strings"
 )
 
+// samePageURL compares destinations without fragments, which are not sent in HTTP requests.
+func samePageURL(a, b string) bool {
+	u, err := url.Parse(a)
+	if err != nil {
+		return false
+	}
+	v, err := url.Parse(b)
+	if err != nil {
+		return false
+	}
+	path := func(u *url.URL) string {
+		if u.EscapedPath() == "" {
+			return "/"
+		}
+		return u.EscapedPath()
+	}
+	return strings.EqualFold(u.Scheme, v.Scheme) && strings.EqualFold(u.Host, v.Host) &&
+		path(u) == path(v) && u.RawQuery == v.RawQuery && u.ForceQuery == v.ForceQuery
+}
+
 // urlMatchesPrefix reports whether u is within the scope of the prefix URL.
 // Matching is done on scheme, exact host, and path elements so that a
 // look-alike host such as "example.com.evil.com" is never treated

@@ -1,6 +1,6 @@
 # PipoLinkCheck — Specification
 
-A concurrent website crawler that discovers and reports broken links. It follows `<a>`, `<img>`, `<link>`, `<script>`, `<video>`, and `<source>` HTML tags, resolves relative URLs against a base URL, enforces scope restrictions, and writes every broken link to a semicolon-delimited CSV report (or every visited link with `-log-all`).
+A concurrent website crawler that discovers and reports broken links. It follows `<a>`, `<img>`, `<link>`, `<script>`, `<video>`, and `<source>` HTML tags, resolves relative URLs, enforces scope restrictions, and writes broken-link results to a semicolon-delimited CSV report (or also visited results with `-log-all`). URLs are deduplicated, so normally only the first occurrence's source is reported; an asset may be processed again when promoted to a page.
 
 **Language:** Go 1.26+  
 **Module:** `github.com/jlettori/pipolinkcheck`  
@@ -21,10 +21,11 @@ A concurrent website crawler that discovers and reports broken links. It follows
 | `-output` | string | *(derived from URL)* | Output CSV file path |
 | `-group-selector` | string | *(empty)* | CSS selector whose text supplies the group value of each page; discovered links inherit it |
 | `-group-regex` | string | *(empty)* | Case-insensitive regex extracting the group value (first capture group, or whole match); must be used with `-group-selector` |
+| `-soft-404-url` | string | *(empty)* | Redirect destination identifying broken internal links; absolute URL or URL reference resolved against `-base` |
 | `-user-agent` | string | `Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)` | User-Agent header |
 | `-verbose` | bool | `true` | Enable detailed logging |
 | `-log-all` | bool | `false` | Log every visited link in the CSV result, not only broken ones; does not modify the summary CSV |
-| `-log-excluded` | bool | `false` | Log explicitly excluded URLs with code `1001`; exclusions are not errors |
+| `-log-excluded` | bool | `false` | Log qualifying explicit exclusions with code `1001`; exclusions are not errors |
 | `-insecure-tls` | bool | `false` | Skip TLS certificate verification (Chrome `ignore-certificate-errors`) |
 | `-no-external` | bool | `false` | Skip links outside allowed URL prefixes |
 | `-render-tabs` | int | `4` | Number of Chrome tabs rendering pages concurrently (`0` uses the default 4) |
@@ -85,6 +86,7 @@ type Config struct {
     SummaryFile   string // path of the summary CSV file
     GroupSelector string // CSS selector whose text supplies a page's group value
     GroupRegex    string // case-insensitive regex extracting the group value
+    Soft404URL    string // redirect destination that identifies a soft 404
     Verbose       bool   // enables detailed logging
     LogAll        bool   // logs every visited link in the CSV result, not only broken ones
     LogExcluded   bool   // logs explicitly excluded URLs
@@ -100,7 +102,9 @@ type Config struct {
 `NewConfigWithOptions` validates and normalises `cfg` in place, adds defaults,
 and populates the private parsed prefix lists `allowedURL` and `excludedURL`.
 It also compiles the case-insensitive `groupMatcher` and requires
-`GroupSelector` and `GroupRegex` to be supplied together.
+`GroupSelector` and `GroupRegex` to be supplied together. A nonempty
+`Soft404URL` is resolved against the base URL and must resolve to an HTTP(S)
+URL with a host and no fragment; the resolved URL is stored privately.
 
 ### `Link`
 
@@ -125,7 +129,7 @@ Excluded links also have `broken=false`, but carry an exclusion message.
 
 ```go
 type BrokenLink struct {
-    mimeType   string    // response MIME type, or "unknown" when no response was received
+    mimeType   string    // response MIME type, or "unknown" when unavailable or excluded
     statusCode ErrorCode // HTTP status or internal error code
     sourcePage string    // page the link was found on
     linkName   string    // visible text, or alt/title attribute
@@ -280,11 +284,25 @@ main()
 - Root-relative prefixes (e.g. `/docs`) are resolved against `-base`.
 - Prefix matching checks scheme, exact host (case-insensitive), and path-element boundaries; excluded prefixes take precedence.
 - `-no-external` skips checking URLs outside this scope. Explicit exclusions are logged with `-log-excluded`; other out-of-scope URLs are not.
-- Without `-no-external`, excluded links may be checked but excluded pages are not followed. An exclusion reported after fetching is marked `already fetched`.
+- Without `-no-external`, excluded links may be checked but excluded pages are not followed. After a successful non-3xx fetch, an excluded original URL is logged only for page links; an exclusion reported after fetching is marked `already fetched`. Fetch errors and 429/3xx statuses are handled earlier.
 
 ### Redirect Validation
 
 Chrome follows redirects before the final URL is checked against the same scope rules. HTTP error and other status handling occurs first. For an otherwise successful out-of-scope destination, no MIME is recorded and no links are parsed; an explicitly excluded destination is logged with `-log-excluded` and marked `already fetched`.
+
+When `-soft-404-url` (or TOML `soft-404-url`) is set, a successfully fetched
+allowed, non-excluded original URL is reported as broken if its final URL
+differs from the original and matches the configured destination. This check
+occurs before destination scope enforcement; it applies to pages and assets,
+and the error page is not traversed. HTTP 429, other HTTP errors and final
+3xx statuses are handled before this check. Direct visits, external original
+URLs and redirects elsewhere are not classified as soft 404s.
+
+URL comparison ignores fragments, compares scheme and host case-insensitively,
+treats an empty path as `/`, and compares escaped paths, raw query strings and
+the presence of an empty query exactly. The report retains the final HTTP
+status and uses `redirected to soft-404 page: <final URL>` as its error message;
+the broken link is counted in the summary even if that status is 200.
 
 Relative links on an allowed redirected page resolve against its final URL, or against the first HTML `<base href>` when present. A URL first discovered as an asset can also be scheduled once for page traversal if later discovered as a link.
 
@@ -292,7 +310,9 @@ Relative links on an allowed redirected page resolve against its final URL, or a
 
 ## Browser (Chrome)
 
-Every page is fetched and rendered through Chrome. `processRendered` is the only crawling process; there is no plain-HTTP fallback.
+Resources are fetched through Chrome. `processRendered` is the only crawling process; there is no plain-HTTP fallback. 
+Chrome can render `application/xhtml+xml`, but link extraction is limited to `text/html`; 
+an XHTML starting URL is reported as a non-HTML initial page.
 
 - **Engine:** Chrome/Chromium via chromedp, in a pool of tabs (`-render-tabs`).
 - **TLS:** verification on by default; `-insecure-tls` maps to Chrome's `ignore-certificate-errors`.
@@ -310,6 +330,7 @@ Every page is fetched and rendered through Chrome. `processRendered` is the only
   - `Decrease()` is called on HTTP 429 (Too Many Requests).
   - A background goroutine auto-recovers the rate by +1 req/s every second up to the configured ceiling.
 - **Range:** clamped to [2, 20] req/s.
+- HTTP 429 and final 3xx responses are not reported as errors; they produce a result row only with `-log-all` and do not increment visited-resource MIME statistics.
 - Slots are reserved after acquiring processing capacity but before acquiring browser tabs, so actual navigation starts can still bunch up. Redirects, subresources, and JavaScript requests are not individually rate-limited.
 - Unique URL admission is serialized so concurrent discoveries cannot exceed the link limit. Promoting a previously discovered asset to a page does not consume another unique URL slot.
 
@@ -326,7 +347,7 @@ Every page is fetched and rendered through Chrome. `processRendered` is the only
 
 | Column | Content |
 |--------|---------|
-| MIME Type | Response `Content-Type` (e.g. `text/html`, `image/png`), or `unknown` when no response was received |
+| MIME Type | Lowercase response MIME type without parameters, or `unknown` when unavailable or for exclusion rows |
 | Source Page | URL of the page where the broken link was found |
 | Link Name | Anchor `title` when present, otherwise visible text; assets use `alt`/`title` attributes |
 | Selector | CSS-like path identifying the element in the page |
@@ -357,7 +378,7 @@ are grouped too. One CSV is produced — files are not split.
 | Mechanism | Location | Description |
 |-----------|----------|-------------|
 | CSV formula injection prevention | `result.go`, `stats.go` | Cells whose first non-space character is `=`, `+`, `-`, or `@` are prefixed with a single quote; this covers the `Group` column in both the report and the summary. |
-| Log sanitisation | `crawler.go` | Control characters (CR, LF, bytes < 0x20) are replaced with `_`. |
+| Log sanitisation | `crawler.go` | Selected logged values are sanitized by replacing control characters (CR, LF, bytes < 0x20) with `_`; not all log messages use this sanitization. |
 | Scope protection | `http.go` | Exact host matching prevents look-alike domain bypasses. |
 | Scheme filtering | `config.go`, `htmlpage.go` | The base URL must use `http`/`https`, and discovered links with any other scheme (`mailto:`, `javascript:`, `tel:`, etc.) are discarded. |
 

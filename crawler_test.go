@@ -107,6 +107,49 @@ func TestEnqueueCancelledPromotionBalancesWaitGroup(t *testing.T) {
 	}
 }
 
+func TestSoft404Redirect(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/missing" {
+			http.Redirect(w, r, "/error", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, "<html><body>page</body></html>")
+	}))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, target, option string
+		broken               bool
+	}{
+		{"configured", "/missing", "/error", true},
+		{"disabled", "/missing", "", false},
+		{"other destination", "/missing", "/other", false},
+		{"direct visit", "/error", "/error", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{BaseURL: server.URL, OutputFile: t.TempDir() + "/out.csv", LogAll: true}
+			if err := newFlagSet(cfg).Parse([]string{"-soft-404-url", tc.option}); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := NewConfigWithOptions(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := NewCrawlerWithBrowser(t.Context(), cfg, nil, sharedTestBrowser)
+			defer c.rateLimiter.Stop()
+			c.processRendered(Link{URL: server.URL + tc.target, Follow: true})
+			select {
+			case result := <-c.resultCh:
+				if result.broken != tc.broken || (tc.broken && (result.statusCode != 200 || !strings.Contains(result.errorMsg, server.URL+"/error"))) {
+					t.Fatalf("result = %+v, want broken=%v with HTTP 200 and destination", result, tc.broken)
+				}
+			default:
+				t.Fatal("missing result")
+			}
+		})
+	}
+}
+
 func TestProcessRedirectResolvesRelativeLinksFromFinalURL(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/start" {

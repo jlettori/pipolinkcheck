@@ -477,6 +477,12 @@ func (c *Crawler) processRendered(link Link) {
 		return
 	}
 
+	if c.cfg.soft404URL != nil && c.isAllowed(link.URL) && res.finalURL != "" &&
+		!samePageURL(link.URL, res.finalURL) && samePageURL(c.cfg.soft404URL.String(), res.finalURL) {
+		c.reportError(link, mimeType, ErrorCode(statusCode), "redirected to soft-404 page: "+res.finalURL)
+		return
+	}
+
 	if res.finalURL != "" && res.finalURL != link.URL && !c.isAllowed(res.finalURL) {
 		if c.isExcluded(res.finalURL) {
 			link.URL = res.finalURL

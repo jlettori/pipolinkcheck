@@ -65,6 +65,14 @@ the same bytes.
 pipolinkcheck [options]
 ```
 
+If missing pages redirect to a common error page that returns HTTP 200, use
+`-soft-404-url /error` (or an absolute URL) to report internal links that
+redirect there as broken. The destination must match exactly, including its
+query string; fragments are ignored. Direct visits to that page and redirects
+to other destinations are not reported as broken. The CSV retains the actual
+HTTP status and identifies the destination in the error message. The same
+option can be set as `soft-404-url = "/error"` in a TOML config file.
+
 Run `pipolinkcheck -h` to see the full list of options:
 
 ```
@@ -107,6 +115,8 @@ Options:
     	Output CSV file path
   -render-tabs int
     	Number of Chrome tabs used concurrently (0 for default 4) (default 4)
+  -soft-404-url string
+    	redirect destination to report as a broken link (absolute URL or path relative to base)
   -user-agent string
     	User-Agent header sent with every request (default "Mozilla/5.0 (compatible; PipoLinkCheckBot/1.0)")
   -verbose
