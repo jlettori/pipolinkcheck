@@ -366,7 +366,10 @@ the end of the flow automatically: as soon as Chrome lands back on an allowed
 URL (and the page has finished loading), the crawl starts without any further
 input. Press Enter to start the crawl immediately if detection cannot complete
 (for example when the post-login page is outside the allowed prefixes).
-Rendering is slower than a plain HTTP fetch because each page waits for
+After a successful headed crawl, the CSV files are finalized and Chrome stays
+open so you can inspect the pages. Close the Chrome window or press Ctrl+C to
+exit; if a crawl fails or is interrupted before completion, Chrome closes as
+usual. Rendering is slower than a plain HTTP fetch because each page waits for
 JavaScript to settle.
 
 Pages are rendered in several tabs at once: `-render-tabs` controls how many

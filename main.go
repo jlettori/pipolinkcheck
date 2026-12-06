@@ -21,8 +21,9 @@ const abortExitCode = 130
 var Version = "dev"
 
 // main parses flags, initialises the crawler, and orchestrates the crawl lifecycle.
-// An interrupt aborts the run: results collected so far are flushed and the
-// process exits non-zero to signal that the crawl did not complete.
+// An interrupt during the crawl aborts the run: results collected so far are
+// flushed and the process exits non-zero. After a successful headed crawl, an
+// interrupt only closes Chrome and exits normally.
 func main() {
 	cfg, err := NewConfig()
 	if err != nil {
@@ -76,17 +77,49 @@ func main() {
 	}
 
 	runErr := crawler.Run()
-	// Close explicitly rather than via defer: os.Exit below skips deferred
-	// calls, and the flush of buffered results must happen either way.
-	closeErr := crawler.Close()
-
-	if err := errors.Join(runErr, closeErr); err != nil {
+	if err := finishCrawl(ctx, crawler, cfg.Headed, runErr); err != nil {
 		fmt.Fprintf(os.Stderr, "crawl failed: %v\n", err)
 		if ctx.Err() != nil {
 			os.Exit(abortExitCode)
 		}
 		os.Exit(1)
 	}
+}
+
+// finishCrawl flushes crawler resources and, after a successful headed crawl,
+// keeps Chrome open until its window is closed or the process is interrupted.
+func finishCrawl(ctx context.Context, crawler *Crawler, headed bool, runErr error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if crawler == nil {
+		return errors.Join(runErr, errors.New("crawler is not available"))
+	}
+
+	browser := crawler.browser
+	keepBrowserOpen := headed && runErr == nil && ctx.Err() == nil && browser != nil && crawler.browserOwned
+	if keepBrowserOpen {
+		browser.SaveSessionCookies()
+		crawler.browserOwned = false
+	}
+
+	closeErr := crawler.Close()
+	if err := errors.Join(runErr, closeErr); err != nil {
+		if keepBrowserOpen {
+			browser.Close()
+		}
+		return err
+	}
+
+	if keepBrowserOpen {
+		fmt.Fprintln(os.Stderr, "Crawl complete. Close Chrome or press Ctrl+C to exit.")
+		if err := browser.WaitForClose(ctx); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			browser.Close()
+			return err
+		}
+		browser.Close()
+	}
+	return nil
 }
 
 func interruptContext() (context.Context, context.CancelFunc) {

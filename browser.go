@@ -148,9 +148,7 @@ func (r *browserRenderer) Close() {
 	r.closeOnce.Do(func() {
 		close(r.done)
 
-		r.saveMu.Lock()
-		r.saveSessionCookies(r.primary.ctx)
-		r.saveMu.Unlock()
+		r.SaveSessionCookies()
 
 		// Close the extra tabs before the primary one: cancelling the primary
 		// context tears down the browser they rely on.
@@ -166,6 +164,50 @@ func (r *browserRenderer) Close() {
 		r.primary.cancel()
 		r.alloc()
 	})
+}
+
+// WaitForClose blocks until Chrome's DevTools connection closes or ctx is
+// cancelled. It does not close Chrome itself.
+func (r *browserRenderer) WaitForClose(ctx context.Context) error {
+	if r == nil || r.primary == nil {
+		return fmt.Errorf("chrome renderer is not available")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	browserCtx := chromedp.FromContext(r.primary.ctx)
+	if browserCtx == nil || browserCtx.Browser == nil || browserCtx.Browser.LostConnection == nil {
+		return fmt.Errorf("chrome browser connection is not available")
+	}
+
+	select {
+	case <-browserCtx.Browser.LostConnection:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// SaveSessionCookies persists session cookies while Chrome is still
+// connected, so a user closing a headed window does not lose the login.
+func (r *browserRenderer) SaveSessionCookies() {
+	if r == nil || r.primary == nil {
+		return
+	}
+
+	r.saveMu.Lock()
+	defer r.saveMu.Unlock()
+
+	browserCtx := chromedp.FromContext(r.primary.ctx)
+	if browserCtx == nil || browserCtx.Browser == nil {
+		return
+	}
+	select {
+	case <-browserCtx.Browser.LostConnection:
+		return
+	default:
+	}
+	r.saveSessionCookies(r.primary.ctx)
 }
 
 // saveSessionCookies rewrites session cookies with a future expiry so they
