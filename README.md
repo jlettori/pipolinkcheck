@@ -321,7 +321,7 @@ pipolinkcheck -base https://example.com -verbose=false
 
 By default the CSV report contains only broken links. Add `-log-all` to write
 every visited link to the CSV as well, with its HTTP status code. The CSV is
-streamed continuously; the summary CSV is not modified by `-log-all`.
+currently streamed continuously; the summary CSV is not modified by `-log-all`.
 
 ```bash
 pipolinkcheck -base https://example.com -log-all
@@ -423,6 +423,42 @@ pipolinkcheck \
 ## Output
 
 The crawler produces **two** files:
+
+The planned persistence and recovery behavior below will change when these
+files are written; until it is integrated, the current CSV streaming behavior
+still applies.
+
+### Planned SQLite persistence and recovery
+
+The planned design uses a `modernc.org/sqlite` SQLite database as the
+authoritative crawl state; the CSV files are exports, not recovery state. The
+database will be in the current working directory, named from a sanitized host
+(including port, if present) and path plus the first 16 hexadecimal characters
+of the full base URL's SHA-256 hash: `<prefix>-<hash>.sqlite`.
+The readable prefix omits credentials and query values. A process must hold the
+database's exclusive `.lock` file lock while using it; a second process cannot
+use the same database concurrently. A lock file's presence alone does not mean
+that it is held.
+
+Rerun from the same directory with compatible effective crawl settings to resume.
+Scope, request, crawl, browser, grouping and result-selection settings must
+match; presentation options such as output paths and verbosity may differ.
+Incompatible settings will be rejected rather than mixed with saved state.
+An incomplete crawl resumes pending and interrupted work with **at-least-once**
+processing, so interrupted requests may be repeated. A completed crawl only
+re-exports saved results, without starting Chrome or recrawling the site.
+
+CSV files will remain untouched while workers are running. After workers stop,
+including after cancellation, each CSV will be exported and atomically replaced
+individually; the two files are not an atomic pair. If an export fails, the
+database remains available and a rerun retries the export. To start fresh,
+ensure no process is using the database, then delete it and its SQLite sidecars
+(`-wal` and `-shm`); the `.lock` file can also be removed only while no process
+is using it.
+
+The database and sidecars may contain sensitive URLs, query values, discovered
+content and crawl results. Protect them like the CSV reports; sanitizing the
+filename does not sanitize the stored data.
 
 ### 1. CSV report (`-output` path, `.csv` by default)
 

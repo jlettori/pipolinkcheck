@@ -17,8 +17,12 @@ import (
 
 // Crawler manages the state, concurrency, and rate limiting of the crawl.
 type Crawler struct {
-	ctx          context.Context  // cancelled to abort the crawl; stops discovery and in-flight requests.
+	ctx          context.Context // cancelled to abort the crawl; stops discovery and in-flight requests.
+	runCtx       context.Context // derived context canceled when a worker encounters a store error.
+	runCancel    context.CancelFunc
 	cfg          *Config          // holds the crawl configuration.
+	store        *crawlStore      // durable crawl state; nil only for isolated helper tests.
+	storeErr     error            // crawl database initialization error.
 	browser      *browserRenderer // Chrome renderer used for every page fetch.
 	browserOwned bool             // true when this crawler owns browser and must close it.
 	browserErr   error            // startup failure, if the renderer could not be created.
@@ -53,6 +57,18 @@ type Link struct {
 // Crawler.Close closes resultW; the caller must not close it separately.
 func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawler {
 	c := newCrawler(ctx, cfg, resultW)
+	c.openDefaultStore()
+	if c.storeErr != nil {
+		return c
+	}
+	complete, err := c.store.crawlComplete(context.Background())
+	if err != nil {
+		c.storeErr = err
+		return c
+	}
+	if complete {
+		return c
+	}
 	r, err := newBrowserRenderer(c.requestContext(), cfg.ChromeProfile, cfg.Headed, cfg.RenderTabs, cfg.InsecureTLS, cfg.UserAgent)
 	if err != nil {
 		c.browserErr = fmt.Errorf("failed to start Chrome renderer: %w", err)
@@ -67,9 +83,26 @@ func NewCrawler(ctx context.Context, cfg *Config, resultW *resultWriter) *Crawle
 // renderer. Crawler.Close does NOT close browser; the caller retains ownership.
 func NewCrawlerWithBrowser(ctx context.Context, cfg *Config, resultW *resultWriter, browser *browserRenderer) *Crawler {
 	c := newCrawler(ctx, cfg, resultW)
+	c.openDefaultStore()
 	c.browser = browser
 	c.browserOwned = false
 	return c
+}
+
+func newCrawlerWithStore(ctx context.Context, cfg *Config, resultW *resultWriter, browser *browserRenderer, store *crawlStore) *Crawler {
+	c := newCrawler(ctx, cfg, resultW)
+	c.store = store
+	c.browser = browser
+	return c
+}
+
+func (c *Crawler) openDefaultStore() {
+	store, _, err := openCrawlStore("", c.cfg)
+	if err != nil {
+		c.storeErr = err
+		return
+	}
+	c.store = store
 }
 
 // newCrawler builds a Crawler with everything but the browser.
@@ -95,10 +128,20 @@ func (c *Crawler) Close() error {
 	if c.browser != nil && c.browserOwned {
 		c.browser.Close()
 	}
-	if err := c.resultW.Close(); err != nil {
-		return fmt.Errorf("failed to close result writer: %w", err)
+	var resultErr error
+	if c.resultW != nil {
+		if err := c.resultW.Close(); err != nil {
+			resultErr = fmt.Errorf("failed to close result writer: %w", err)
+		}
 	}
-	return nil
+	var storeErr error
+	if c.store != nil {
+		if err := c.store.Close(); err != nil {
+			storeErr = fmt.Errorf("failed to close crawl database: %w", err)
+		}
+		c.store = nil
+	}
+	return errors.Join(resultErr, storeErr)
 }
 
 // Run starts the worker goroutines, seeds the crawl, and blocks until all links
@@ -106,6 +149,12 @@ func (c *Crawler) Close() error {
 // It returns errors from cancellation, browser startup, and output. Results
 // collected before cancellation are flushed before it returns.
 func (c *Crawler) Run() error {
+	if c.storeErr != nil {
+		return c.storeErr
+	}
+	if c.store != nil {
+		return c.runStored()
+	}
 	if c.browser == nil {
 		if c.browserErr != nil {
 			return errors.Join(c.requestContext().Err(), c.browserErr)
@@ -158,6 +207,177 @@ func (c *Crawler) Run() error {
 	return errors.Join(c.requestContext().Err(), resultErr, summaryErr, closeErr)
 }
 
+type crawlTask struct {
+	ctx         context.Context
+	discoveries []Link
+	results     []BrokenLink
+	stats       map[string]crawlStatDelta
+}
+
+func newCrawlTask(ctx context.Context) *crawlTask {
+	return &crawlTask{ctx: ctx, stats: make(map[string]crawlStatDelta)}
+}
+
+func (t *crawlTask) enqueueLink(link Link) {
+	if t.ctx == nil || t.ctx.Err() == nil {
+		t.discoveries = append(t.discoveries, link)
+	}
+}
+
+func (t *crawlTask) addStat(group, metric, key string) {
+	index := group + "\x00" + metric + "\x00" + key
+	stat := t.stats[index]
+	stat.Group, stat.Metric, stat.Key = group, metric, key
+	stat.Value++
+	t.stats[index] = stat
+}
+
+func (t *crawlTask) statDeltas() []crawlStatDelta {
+	deltas := make([]crawlStatDelta, 0, len(t.stats))
+	for _, stat := range t.stats {
+		deltas = append(deltas, stat)
+	}
+	return deltas
+}
+
+func (c *Crawler) runStored() error {
+	complete, err := c.store.crawlComplete(context.Background())
+	if err != nil {
+		return err
+	}
+	if complete {
+		return nil
+	}
+	if c.browser == nil {
+		if c.browserErr != nil {
+			return errors.Join(c.requestContext().Err(), c.browserErr)
+		}
+		return errors.Join(c.requestContext().Err(), errors.New("chrome renderer not available"))
+	}
+	if err := c.requestContext().Err(); err != nil {
+		return err
+	}
+
+	c.runCtx, c.runCancel = context.WithCancel(c.ctx)
+	defer func() {
+		c.runCancel()
+		c.runCtx = nil
+		c.runCancel = nil
+	}()
+
+	seed := Link{URL: c.cfg.BaseURL, Follow: true}
+	if _, err := c.store.admitLink(c.runCtx, seed); err != nil {
+		return err
+	}
+	log.Printf("Starting crawl on %s...", c.cfg.BaseURL)
+
+	workerCount := c.cfg.Workers * inFlightPerWorker
+	wake := make(chan struct{}, workerCount)
+	done := make(chan struct{})
+	var doneOnce sync.Once
+	var workers sync.WaitGroup
+	failures := make(chan error, workerCount)
+	for range workerCount {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			c.runStoredWorker(wake, done, &doneOnce, failures)
+		}()
+	}
+	workers.Wait()
+	close(failures)
+	var workerErr error
+	for err := range failures {
+		workerErr = errors.Join(workerErr, err)
+	}
+	if workerErr != nil {
+		return workerErr
+	}
+	if err := c.ctx.Err(); err != nil {
+		return err
+	}
+	counts, err := c.store.counts(context.Background())
+	if err != nil {
+		return err
+	}
+	if counts.Pending != 0 || counts.InProgress != 0 {
+		return fmt.Errorf("crawl stopped with %d pending and %d in-progress work items", counts.Pending, counts.InProgress)
+	}
+	return c.store.setCrawlComplete(context.Background())
+}
+
+func (c *Crawler) runStoredWorker(wake chan struct{}, done chan struct{}, doneOnce *sync.Once, failures chan<- error) {
+	fail := func(err error) {
+		select {
+		case failures <- err:
+		default:
+		}
+		if c.runCancel != nil {
+			c.runCancel()
+		}
+	}
+	for c.requestContext().Err() == nil {
+		work, err := c.store.claimWork(c.requestContext())
+		if err != nil {
+			fail(err)
+			return
+		}
+		if work == nil {
+			counts, err := c.store.counts(c.requestContext())
+			if err != nil {
+				fail(err)
+				return
+			}
+			if counts.Pending > 0 {
+				continue
+			}
+			if counts.InProgress == 0 {
+				if err := c.store.setCrawlComplete(c.requestContext()); err != nil {
+					fail(err)
+					return
+				}
+				doneOnce.Do(func() { close(done) })
+				return
+			}
+			select {
+			case <-wake:
+			case <-done:
+				return
+			case <-c.requestContext().Done():
+				return
+			}
+			continue
+		}
+
+		task := newCrawlTask(c.requestContext())
+		c.rateLimiter.WaitContext(c.requestContext())
+		if c.requestContext().Err() == nil {
+			c.safeProcessTask(task, work.Link)
+		}
+		if c.requestContext().Err() != nil {
+			if err := c.store.retryWork(context.Background(), work.ID); err != nil {
+				fail(err)
+			}
+			return
+		}
+		admissions, err := c.store.commitWork(c.requestContext(), work.ID, task.discoveries, task.results, task.statDeltas())
+		if err != nil {
+			_ = c.store.retryWork(context.Background(), work.ID)
+			fail(err)
+			return
+		}
+		for _, admission := range admissions {
+			if admission == admissionLimitReached && c.capLogged.CompareAndSwap(false, true) {
+				log.Printf("reached the maximum of %d unique links; stopping discovery of new links", c.cfg.MaxLinks)
+			}
+		}
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // sanitizeLog neutralises control characters in remote-controlled strings
 // (URLs, server status text, error messages) before they reach a log line, so a
 // hostile page cannot forge or corrupt log records with embedded newlines/CRs.
@@ -177,6 +397,9 @@ func sanitizeLog(s string) string {
 // context.Background() when none was set so a partially constructed Crawler
 // still performs requests. http.NewRequestWithContext rejects a nil context.
 func (c *Crawler) requestContext() context.Context {
+	if c.runCtx != nil {
+		return c.runCtx
+	}
 	if c.ctx == nil {
 		return context.Background()
 	}
@@ -187,11 +410,7 @@ func (c *Crawler) requestContext() context.Context {
 // cancelled reports whether the crawl has been aborted. A Crawler built without
 // a context (as tests do when constructing one directly) is never cancelled.
 func (c *Crawler) cancelled() bool {
-	if c.ctx == nil {
-		return false
-	}
-
-	return c.ctx.Err() != nil
+	return c.requestContext().Err() != nil
 }
 
 // worker is the main loop of a crawl goroutine: it consumes links and spawns a
@@ -247,14 +466,18 @@ func (c *Crawler) processAndDone(link Link) {
 // safeProcess runs processRendered, converting any panic into a recorded broken-link
 // error so a single bad page neither crashes the crawl nor deadlocks wg.Wait.
 func (c *Crawler) safeProcess(link Link) {
+	c.safeProcessTask(nil, link)
+}
+
+func (c *Crawler) safeProcessTask(task *crawlTask, link Link) {
 	defer func() {
 		if r := recover(); r != nil {
 			log.Printf("panic while processing %s: %v\n%s", sanitizeLog(link.URL), r, debug.Stack())
-			c.reportError(link, "", errCodeProcessingPanic, fmt.Sprintf("panic: %v", r))
+			c.reportErrorFor(task, link, "", errCodeProcessingPanic, fmt.Sprintf("panic: %v", r))
 		}
 	}()
 
-	c.processRendered(link)
+	c.processRenderedTask(task, link)
 }
 
 // statusMessage returns a human-readable description for an error code. Defined
@@ -392,6 +615,79 @@ func (c *Crawler) reportExcluded(link Link, fetched bool) {
 	}
 }
 
+func (c *Crawler) reportErrorFor(task *crawlTask, link Link, mimeType string, statusCode ErrorCode, errMsg string) {
+	if task == nil {
+		c.reportError(link, mimeType, statusCode, errMsg)
+		return
+	}
+	mimeType = normalizeMime(mimeType)
+	task.addStat(link.Group, "error_mime", mimeType)
+	task.addStat(link.Group, "error_status", fmt.Sprint(int(statusCode)))
+	task.addStat(link.Group, "errors_total", "")
+	task.results = append(task.results, BrokenLink{
+		sourcePage: link.SourcePage,
+		mimeType:   mimeType,
+		brokenURL:  link.URL,
+		statusCode: statusCode,
+		errorMsg:   errMsg,
+		linkName:   link.LinkName,
+		selector:   link.Selector,
+		group:      link.Group,
+		broken:     true,
+	})
+}
+
+func (c *Crawler) reportVisitedFor(task *crawlTask, link Link, mimeType string, statusCode int) {
+	if task == nil {
+		c.reportVisited(link, mimeType, statusCode)
+		return
+	}
+	if c.cfg == nil || !c.cfg.LogAll {
+		return
+	}
+	task.results = append(task.results, BrokenLink{
+		sourcePage: link.SourcePage,
+		mimeType:   normalizeMime(mimeType),
+		brokenURL:  link.URL,
+		statusCode: ErrorCode(statusCode),
+		linkName:   link.LinkName,
+		selector:   link.Selector,
+		group:      link.Group,
+	})
+}
+
+func (c *Crawler) reportExcludedFor(task *crawlTask, link Link, fetched bool) {
+	if task == nil {
+		c.reportExcluded(link, fetched)
+		return
+	}
+	if c.cfg == nil || !c.cfg.LogExcluded {
+		return
+	}
+	message := statusMessage(errCodeExcluded)
+	if fetched {
+		message += " (already fetched)"
+	}
+	task.results = append(task.results, BrokenLink{
+		sourcePage: link.SourcePage,
+		mimeType:   "unknown",
+		brokenURL:  link.URL,
+		statusCode: errCodeExcluded,
+		errorMsg:   message,
+		linkName:   link.LinkName,
+		selector:   link.Selector,
+		group:      link.Group,
+	})
+}
+
+func (c *Crawler) recordMimeFor(task *crawlTask, group, mimeType string) {
+	if task == nil {
+		c.stats.For(group).RecordMime(mimeType)
+		return
+	}
+	task.addStat(group, "mime", normalizeMime(mimeType))
+}
+
 func (c *Crawler) isExcluded(targetURL string) bool {
 	target, err := url.Parse(targetURL)
 	if err != nil {
@@ -429,13 +725,17 @@ func (c *Crawler) isAllowed(targetURL string) bool {
 // (reusing persisted cookies/login) so JavaScript-generated pages and
 // authenticated intranet content are rendered before links are extracted.
 func (c *Crawler) processRendered(link Link) {
+	c.processRenderedTask(nil, link)
+}
+
+func (c *Crawler) processRenderedTask(task *crawlTask, link Link) {
 	// Drop work once cancelled rather than reporting every remaining link as a
 	// failed request, which would flood the CSV with rows caused by the abort.
 	if c.cancelled() {
 		return
 	}
 	if c.browser == nil {
-		c.reportError(link, "", errCodeRequestFailed, "chrome renderer not available")
+		c.reportErrorFor(task, link, "", errCodeRequestFailed, "chrome renderer not available")
 		return
 	}
 
@@ -445,7 +745,7 @@ func (c *Crawler) processRendered(link Link) {
 
 	if c.cfg.NoExternal && !c.isAllowed(link.URL) {
 		if c.isExcluded(link.URL) {
-			c.reportExcluded(link, false)
+			c.reportExcludedFor(task, link, false)
 		}
 		return
 	}
@@ -456,46 +756,46 @@ func (c *Crawler) processRendered(link Link) {
 		if c.cancelled() {
 			return
 		}
-		c.reportError(link, "", errCodeRequestFailed, err.Error())
+		c.reportErrorFor(task, link, "", errCodeRequestFailed, err.Error())
 		return
 	}
 
 	mimeType := c.mimeType(res.contentType)
 	statusCode := res.statusCode
 	if statusCode == http.StatusTooManyRequests {
-		c.reportVisited(link, mimeType, statusCode)
+		c.reportVisitedFor(task, link, mimeType, statusCode)
 		c.rateLimiter.Decrease()
 		return
 	}
 	if statusCode >= 400 {
-		c.reportError(link, mimeType, ErrorCode(statusCode), statusMessage(ErrorCode(statusCode)))
+		c.reportErrorFor(task, link, mimeType, ErrorCode(statusCode), statusMessage(ErrorCode(statusCode)))
 		return
 	}
 
 	if statusCode >= 300 && statusCode < 400 {
-		c.reportVisited(link, mimeType, statusCode)
+		c.reportVisitedFor(task, link, mimeType, statusCode)
 		return
 	}
 
 	if c.cfg.soft404URL != nil && c.isAllowed(link.URL) && res.finalURL != "" &&
 		!samePageURL(link.URL, res.finalURL) && samePageURL(c.cfg.soft404URL.String(), res.finalURL) {
-		c.reportError(link, mimeType, ErrorCode(statusCode), "redirected to soft-404 page: "+res.finalURL)
+		c.reportErrorFor(task, link, mimeType, ErrorCode(statusCode), "redirected to soft-404 page: "+res.finalURL)
 		return
 	}
 
 	if res.finalURL != "" && res.finalURL != link.URL && !c.isAllowed(res.finalURL) {
 		if c.isExcluded(res.finalURL) {
 			link.URL = res.finalURL
-			c.reportExcluded(link, true)
+			c.reportExcludedFor(task, link, true)
 		}
 		return
 	}
 
-	c.stats.For(link.Group).RecordMime(mimeType)
+	c.recordMimeFor(task, link.Group, mimeType)
 	if link.Follow && c.isExcluded(link.URL) {
-		c.reportExcluded(link, true)
+		c.reportExcludedFor(task, link, true)
 	}
-	c.reportVisited(link, mimeType, statusCode)
+	c.reportVisitedFor(task, link, mimeType, statusCode)
 
 	if !link.Follow {
 		return
@@ -514,9 +814,14 @@ func (c *Crawler) processRendered(link Link) {
 		if res.finalURL != "" {
 			pageURL = res.finalURL
 		}
-		page := NewHTMLPageWithGroup(c, strings.NewReader(res.body), pageURL, pageGroup)
+		var page *HTMLPage
+		if task == nil {
+			page = NewHTMLPageWithGroup(c, strings.NewReader(res.body), pageURL, pageGroup)
+		} else {
+			page = newHTMLPageWithLinkSink(strings.NewReader(res.body), pageURL, pageGroup, task.enqueueLink)
+		}
 		page.ExtractLinks()
 	} else if link.SourcePage == "" {
-		c.reportError(link, mimeType, ErrorCode(statusCode), "initial URL is not an HTML page")
+		c.reportErrorFor(task, link, mimeType, ErrorCode(statusCode), "initial URL is not an HTML page")
 	}
 }

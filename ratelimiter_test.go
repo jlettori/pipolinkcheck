@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -42,6 +43,26 @@ func TestRateLimiter_WaitBlocks(t *testing.T) {
 
 	if elapsed < 0 {
 		t.Errorf("Wait completed in negative time: %v", elapsed)
+	}
+}
+
+func TestRateLimiter_WaitContextCancels(t *testing.T) {
+	rl := NewRateLimiter(1)
+	defer rl.Stop()
+	rl.mu.Lock()
+	rl.nextAllowed = time.Now().Add(time.Minute)
+	rl.mu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		rl.WaitContext(ctx)
+		close(done)
+	}()
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("rate-limited wait did not stop after cancellation")
 	}
 }
 

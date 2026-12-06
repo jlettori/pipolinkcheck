@@ -135,7 +135,7 @@ func TestSoft404Redirect(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := NewCrawlerWithBrowser(t.Context(), cfg, nil, sharedTestBrowser)
+			c := newCrawlerWithStore(t.Context(), cfg, nil, sharedTestBrowser, nil)
 			defer c.rateLimiter.Stop()
 			c.processRendered(Link{URL: server.URL + tc.target, Follow: true})
 			select {
@@ -229,8 +229,11 @@ func mustNewCrawler(t *testing.T, cfg *Config) *Crawler {
 	if err != nil {
 		t.Fatalf("newResultWriter() unexpected error: %v", err)
 	}
-	// Reuse the one shared Chrome; Crawler.Close won't tear it down.
-	return NewCrawlerWithBrowser(t.Context(), cfg, rw, sharedTestBrowser)
+	// Existing helper tests cover the in-memory scheduler; durable crawler
+	// behavior is exercised with an explicitly injected temporary store.
+	c := newCrawler(t.Context(), cfg, rw)
+	c.browser = sharedTestBrowser
+	return c
 }
 
 // mustNewBrowser returns the shared Chrome renderer for tests.
@@ -272,7 +275,7 @@ func TestRunReportsOperationalFailures(t *testing.T) {
 			case "summary-write":
 				cfg.SummaryFile = "/dev/full"
 			}
-			c := NewCrawlerWithBrowser(context.Background(), cfg, rw, browser)
+			c := newCrawlerWithStore(context.Background(), cfg, rw, browser, nil)
 			defer c.Close()
 			if err := c.Run(); err == nil {
 				t.Fatalf("%s failure was not reported", kind)
@@ -290,7 +293,7 @@ func TestCrawlerCloseReportsWriterFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := NewCrawlerWithBrowser(context.Background(), cfg, rw, sharedTestBrowser)
+	c := newCrawlerWithStore(context.Background(), cfg, rw, sharedTestBrowser, nil)
 	if err := rw.file.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -509,7 +512,7 @@ func TestLogExcludedScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := NewCrawlerWithBrowser(t.Context(), cfg, rw, sharedTestBrowser)
+	c := newCrawlerWithStore(t.Context(), cfg, rw, sharedTestBrowser, nil)
 	defer c.Close()
 	link := Link{URL: server.URL + "/excluded", SourcePage: server.URL, LinkName: "private", Selector: "a", Group: "group", Follow: true}
 	c.processRendered(link)
@@ -1087,7 +1090,7 @@ func TestRunCancelsBlockedNavigation(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c := NewCrawlerWithBrowser(ctx, cfg, rw, sharedTestBrowser)
+	c := newCrawlerWithStore(ctx, cfg, rw, sharedTestBrowser, nil)
 	defer c.Close()
 	done := make(chan error, 1)
 	go func() { done <- c.Run() }()
@@ -1583,7 +1586,7 @@ func TestRunAbortsCleanlyOnCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := NewCrawlerWithBrowser(ctx, cfg, rw, sharedTestBrowser)
+	c := newCrawlerWithStore(ctx, cfg, rw, sharedTestBrowser, nil)
 
 	// Cancel once the crawl is genuinely in flight.
 	go func() {
@@ -1645,7 +1648,7 @@ func TestProcessAfterCancellationReportsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := NewCrawlerWithBrowser(ctx, cfg, rw, sharedTestBrowser)
+	c := newCrawlerWithStore(ctx, cfg, rw, sharedTestBrowser, nil)
 	defer c.Close()
 
 	c.processRendered(Link{URL: server.URL + "/missing", Follow: true})
@@ -1678,7 +1681,7 @@ func TestEnqueueLinkUnblocksOnCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := NewCrawlerWithBrowser(ctx, cfg, rw, sharedTestBrowser)
+	c := newCrawlerWithStore(ctx, cfg, rw, sharedTestBrowser, nil)
 	defer c.Close()
 
 	// Fill the queue so the enqueue below has nowhere to go and must block.

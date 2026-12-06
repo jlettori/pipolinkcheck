@@ -37,7 +37,7 @@ func main() {
 	}
 
 	// The first interrupt cancels the crawl so in-flight requests are dropped
-	// and buffered CSV rows are flushed; a second interrupt is left to the
+	// and committed results are exported; a second interrupt is left to the
 	// default handler, which kills the process immediately.
 	ctx, stop := interruptContext()
 	defer stop()
@@ -60,13 +60,7 @@ func main() {
 		os.Exit(0)
 	}
 
-	resultW, err := newResultWriter(cfg.OutputFile)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "%v\n", err)
-		os.Exit(1)
-	}
-
-	crawler := NewCrawler(ctx, cfg, resultW)
+	crawler := NewCrawler(ctx, cfg, nil)
 
 	// A headed renderer is interactive: give the user time to complete a
 	// SAML/SSO login before the crawl starts. The wait ends automatically once
@@ -103,8 +97,12 @@ func finishCrawl(ctx context.Context, crawler *Crawler, headed bool, runErr erro
 		crawler.browserOwned = false
 	}
 
+	var exportErr error
+	if crawler.store != nil && (runErr == nil || ctx.Err() != nil) {
+		exportErr = exportCrawlReports(context.Background(), crawler.store, crawler.cfg, os.Stdout)
+	}
 	closeErr := crawler.Close()
-	if err := errors.Join(runErr, closeErr); err != nil {
+	if err := errors.Join(runErr, exportErr, closeErr); err != nil {
 		if keepBrowserOpen {
 			browser.Close()
 		}

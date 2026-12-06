@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -84,6 +85,10 @@ func (rl *RateLimiter) Decrease() {
 // to the configured rate as a whole: a caller that arrives while others are
 // waiting joins the queue instead of sleeping a full interval on its own.
 func (rl *RateLimiter) Wait() {
+	rl.WaitContext(context.Background())
+}
+
+func (rl *RateLimiter) WaitContext(ctx context.Context) {
 	rl.mu.Lock()
 	if rl.stopped {
 		rl.mu.Unlock()
@@ -104,6 +109,7 @@ func (rl *RateLimiter) Wait() {
 		select {
 		case <-timer.C:
 		case <-rl.stopCh:
+		case <-ctx.Done():
 		}
 	}
 }

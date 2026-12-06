@@ -12,7 +12,8 @@ import (
 // HTMLPage stores the body of a downloaded HTML page along with the context
 // needed to tokenise it and turn the discovered references into absolute URLs.
 type HTMLPage struct {
-	c            *Crawler  // provides link enqueueing and crawl scope.
+	c            *Crawler
+	enqueue      func(Link)
 	body         io.Reader // HTML source to tokenise.
 	baseURL      *url.URL  // resolves relative URLs found in the page.
 	documentBase *url.URL  // optional base href used to resolve references.
@@ -28,12 +29,20 @@ func NewHTMLPage(c *Crawler, body io.Reader, sourceURL string) *HTMLPage {
 
 // NewHTMLPageWithGroup builds an HTMLPage whose discovered links inherit group.
 func NewHTMLPageWithGroup(c *Crawler, body io.Reader, sourceURL, group string) *HTMLPage {
+	var enqueue func(Link)
+	if c != nil {
+		enqueue = c.enqueueLink
+	}
+	return newHTMLPageWithLinkSink(body, sourceURL, group, enqueue)
+}
+
+func newHTMLPageWithLinkSink(body io.Reader, sourceURL, group string, enqueue func(Link)) *HTMLPage {
 	baseURL, err := url.Parse(sourceURL)
 	if err != nil {
 		baseURL = nil
 	}
 
-	return &HTMLPage{c: c, body: body, baseURL: baseURL, group: group}
+	return &HTMLPage{enqueue: enqueue, body: body, baseURL: baseURL, group: group}
 }
 
 // elemSelector is the CSS-like fragment of a single element used to build a
@@ -153,7 +162,7 @@ baseFound:
 		if tokenType == html.ErrorToken {
 			if pending != nil {
 				pending.LinkName = strings.TrimSpace(pendingText.String())
-				p.c.enqueueLink(*pending)
+				p.enqueueLink(*pending)
 			}
 			break
 		}
@@ -186,7 +195,7 @@ baseFound:
 				continue
 			}
 
-			p.c.enqueueLink(*l)
+			p.enqueueLink(*l)
 
 		case html.SelfClosingTagToken:
 			token := tokenizer.Token()
@@ -194,7 +203,7 @@ baseFound:
 			if l == nil {
 				continue
 			}
-			p.c.enqueueLink(*l)
+			p.enqueueLink(*l)
 
 		case html.TextToken:
 			if skipDepth > 0 {
@@ -213,7 +222,7 @@ baseFound:
 				if name := strings.TrimSpace(pendingText.String()); name != "" {
 					pending.LinkName = name
 				}
-				p.c.enqueueLink(*pending)
+				p.enqueueLink(*pending)
 				pending = nil
 			}
 
@@ -221,6 +230,12 @@ baseFound:
 				stack = stack[:n-1]
 			}
 		}
+	}
+}
+
+func (p *HTMLPage) enqueueLink(link Link) {
+	if p.enqueue != nil {
+		p.enqueue(link)
 	}
 }
 

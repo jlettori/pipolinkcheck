@@ -244,6 +244,9 @@ type BrokenLink struct {
 
 ## Crawl Flow
 
+The flow below describes the current implementation. The planned SQLite
+recovery and export flow is specified separately under Output.
+
 ```
 main()
  ├─ NewConfig()            load -config TOML file, parse CLI flags
@@ -337,6 +340,43 @@ an XHTML starting URL is reported as a non-HTML initial page.
 ---
 
 ## Output
+
+### Planned SQLite Persistence and Recovery
+
+This section specifies planned behavior, not a claim that the current crawl
+flow has integrated persistence. Once integrated, it supersedes the current
+streaming and flush behavior described below.
+
+- **Authoritative state:** a `modernc.org/sqlite` SQLite database stores crawl
+  configuration, discovered and pending work, results and statistics. CSVs
+  are derived exports and are not used to recover the crawl.
+- **Location and identity:** the database is in the current working directory.
+  Its filename uses a sanitized host (and port, if any) and path prefix followed
+  by the first 16 hexadecimal characters of the full base URL's SHA-256 hash:
+  `<prefix>-<hash>.sqlite`. The prefix excludes credentials and query values;
+  distinct full URLs get distinct hash inputs.
+- **Ownership:** one process holds the exclusive `<database>.lock` file lock
+  while using the database. Another process attempting to use it must fail;
+  the existence of the lock file alone does not indicate ownership.
+- **Compatibility:** reopening requires matching effective crawl settings and
+  allowed/excluded scope rules, including request rate, workers, link limit,
+  browser/profile, grouping, and result-selection settings. Presentation
+  options such as output paths and verbosity may change. Incompatible settings
+  are rejected without mixing state.
+- **Recovery:** unfinished pending work and work interrupted in progress are
+  resumed at least once; a request may therefore be repeated. If the crawl is
+  already complete, a rerun only exports the stored results and does not start
+  Chrome or perform another crawl.
+- **Exports:** neither CSV is touched while workers run. Once all workers have
+  stopped, including on cancellation, each CSV is written and atomically
+  replaced separately; replacement of the two files is not a single atomic
+  operation. Export failures are reported, leave the database available, and
+  are retried on rerun.
+- **Reset and confidentiality:** with no process using the database, delete the
+  database and its SQLite `-wal` and `-shm` sidecars to start a fresh crawl;
+  the `.lock` file may also be removed only when no process is using it. The
+  database and sidecars can contain sensitive URLs, query values, discovered
+  content and results and must be protected accordingly.
 
 ### CSV Report
 
