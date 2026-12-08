@@ -68,8 +68,9 @@ type browserRenderer struct {
 
 // newBrowserRenderer starts Chrome with an optional persistent user data dir
 // and a pool of tabs for concurrent navigations. headed=true keeps a visible
-// window so a user can complete a manual login. tabs is clamped to at least one
-// and defaults to defaultRenderTabs when non-positive. insecureTLS maps to
+// window so a user can complete a manual login and uses one tab to preserve
+// tab-scoped authentication state. tabs defaults to defaultRenderTabs when
+// non-positive. insecureTLS maps to
 // Chrome's ignore-certificate-errors flag; a non-empty userAgent overrides
 // Chrome's User-Agent header. extraOpts are appended to the allocator options,
 // letting callers such as the test harness override environment-specific
@@ -78,9 +79,7 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool, tab
 	if parent == nil {
 		parent = context.Background()
 	}
-	if tabs < 1 {
-		tabs = defaultRenderTabs
-	}
+	tabs = effectiveRenderTabs(headed, tabs)
 
 	opts := append([]chromedp.ExecAllocatorOption{}, chromedp.DefaultExecAllocatorOptions[:]...)
 	if profile != "" {
@@ -137,6 +136,16 @@ func newBrowserRenderer(parent context.Context, profile string, headed bool, tab
 	return r, nil
 }
 
+func effectiveRenderTabs(headed bool, tabs int) int {
+	if tabs < 1 {
+		tabs = defaultRenderTabs
+	}
+	if headed {
+		return 1
+	}
+	return tabs
+}
+
 // Close saves the current login and shuts Chrome down gracefully. A graceful
 // shutdown flushes cookies, localStorage and IndexedDB to the profile and marks
 // it as cleanly closed, so the session is reusable on the next run.
@@ -185,6 +194,30 @@ func (r *browserRenderer) WaitForClose(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+func (r *browserRenderer) connectionLost() bool {
+	if r == nil || r.primary == nil {
+		return true
+	}
+	select {
+	case <-r.done:
+		return true
+	default:
+	}
+	if r.primary.ctx.Err() != nil {
+		return true
+	}
+	browserCtx := chromedp.FromContext(r.primary.ctx)
+	if browserCtx == nil || browserCtx.Browser == nil || browserCtx.Browser.LostConnection == nil {
+		return true
+	}
+	select {
+	case <-browserCtx.Browser.LostConnection:
+		return true
+	default:
+		return false
 	}
 }
 

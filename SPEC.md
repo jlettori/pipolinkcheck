@@ -321,6 +321,8 @@ an XHTML starting URL is reported as a non-HTML initial page.
 - **TLS:** verification on by default; `-insecure-tls` maps to Chrome's `ignore-certificate-errors`.
 - **User-Agent:** `-user-agent` overrides Chrome's User-Agent header.
 - **Profile:** `-chrome-profile` persistent user data dir; `-headed` shows the window; `-login` for interactive SAML/SSO login.
+- **Interactive authentication:** headed crawls use one tab regardless of `-render-tabs`, preserving same-origin `sessionStorage` from manual login during that run. `-login` is a separate process, so tab-scoped `sessionStorage` cannot survive it; session cookies are persisted to the profile.
+- **Browser loss:** when Chrome's connection closes during stored work, the current item is returned to pending and the crawl fails with an error; a later run can resume it.
 - **Redirects:** followed by Chrome; the final URL is scope-checked.
 
 ---
@@ -341,11 +343,7 @@ an XHTML starting URL is reported as a non-HTML initial page.
 
 ## Output
 
-### Planned SQLite Persistence and Recovery
-
-This section specifies planned behavior, not a claim that the current crawl
-flow has integrated persistence. Once integrated, it supersedes the current
-streaming and flush behavior described below.
+### SQLite Persistence and Recovery
 
 - **Authoritative state:** a `modernc.org/sqlite` SQLite database stores crawl
   configuration, discovered and pending work, results and statistics. CSVs

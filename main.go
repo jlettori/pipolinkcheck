@@ -142,13 +142,19 @@ func interruptContext() (context.Context, context.CancelFunc) {
 func waitForEnter(ctx context.Context, input io.Reader) {
 	done := make(chan struct{})
 	go func() {
-		_, _ = bufio.NewReader(input).ReadString('\n')
-		close(done)
+		if readEnter(input) {
+			close(done)
+		}
 	}()
 	select {
 	case <-done:
 	case <-ctx.Done():
 	}
+}
+
+func readEnter(input io.Reader) bool {
+	_, err := bufio.NewReader(input).ReadString('\n')
+	return err == nil
 }
 
 // waitForLogin opens the base URL in the headed browser and returns as soon as
@@ -160,8 +166,10 @@ func waitForLogin(ctx context.Context, crawler *Crawler, cfg *Config) {
 	defer cancel()
 
 	go func() {
-		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
-		cancel()
+		waitForEnter(loginCtx, os.Stdin)
+		if loginCtx.Err() == nil {
+			cancel()
+		}
 	}()
 
 	fmt.Fprintln(os.Stderr, "Log in if needed. The crawl starts automatically once authentication completes (or press Enter to start now).")

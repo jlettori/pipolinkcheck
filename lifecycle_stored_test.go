@@ -14,8 +14,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/chromedp/chromedp"
 )
 
 func storedLifecycleCSV(t *testing.T, path string) [][]string {
@@ -191,6 +194,98 @@ func TestStoredLifecycleBlockedCancellation(t *testing.T) {
 				t.Errorf("retry claim = %#v, %v", work, err)
 			}
 		})
+	}
+}
+
+func TestStoredLifecycleBrowserLossLeavesWorkPendingAndResumable(t *testing.T) {
+	var requests atomic.Int32
+	started := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			close(started)
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = fmt.Fprint(w, "<html><body>resumed</body></html>")
+	}))
+	defer server.Close()
+
+	cfg := lifecycleConfig(t, server.URL+"/")
+	path := filepath.Join(t.TempDir(), "crawl.sqlite")
+	store, _, err := openCrawlStore(path, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	renderer, err := newBrowserRenderer(ctx, "", false, 1, false, "", chromedp.NoSandbox)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	renderer.wait = 0
+	defer renderer.Close()
+	crawler := newCrawlerWithStore(ctx, cfg, nil, renderer, store)
+	done := make(chan error, 1)
+	go func() { done <- crawler.Run() }()
+	select {
+	case <-started:
+	case err := <-done:
+		_ = crawler.Close()
+		t.Fatalf("crawl stopped before its first request: %v", err)
+	case <-ctx.Done():
+		_ = crawler.Close()
+		t.Fatal("first request was not reached")
+	}
+
+	renderer.Close()
+	var runErr error
+	select {
+	case runErr = <-done:
+	case <-ctx.Done():
+		_ = crawler.Close()
+		t.Fatal("crawl did not stop after Chrome closed")
+	}
+	if runErr == nil || !strings.Contains(runErr.Error(), "browser connection lost") {
+		t.Fatalf("Run() error = %v, want browser connection loss", runErr)
+	}
+	complete, err := store.crawlComplete(context.Background())
+	if err != nil || complete {
+		t.Fatalf("crawl complete after browser loss = %v, %v", complete, err)
+	}
+	if got := storedTestScalar(t, store, "SELECT COUNT(*) FROM work_items WHERE status = 'pending'"); got != 1 {
+		t.Fatalf("pending work after browser loss = %d, want 1", got)
+	}
+	if got := storedTestScalar(t, store, "SELECT COUNT(*) FROM result_rows"); got != 0 {
+		t.Fatalf("results committed after browser loss = %d, want 0", got)
+	}
+	if err := crawler.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, resumed, err := openCrawlStore(path, cfg)
+	if err != nil || !resumed {
+		t.Fatalf("reopen after browser loss: resumed=%v, error=%v", resumed, err)
+	}
+	renderer, err = newBrowserRenderer(ctx, "", false, 1, false, "", chromedp.NoSandbox)
+	if err != nil {
+		_ = store.Close()
+		t.Fatal(err)
+	}
+	renderer.wait = 0
+	defer renderer.Close()
+	crawler = newCrawlerWithStore(ctx, cfg, nil, renderer, store)
+	defer crawler.Close()
+	if err := crawler.Run(); err != nil {
+		t.Fatalf("resumed crawl: %v", err)
+	}
+	complete, err = store.crawlComplete(context.Background())
+	if err != nil || !complete {
+		t.Fatalf("crawl complete after resume = %v, %v", complete, err)
+	}
+	if got := storedTestScalar(t, store, "SELECT COUNT(*) FROM work_items WHERE status = 'completed'"); got != 1 {
+		t.Fatalf("completed work after resume = %d, want 1", got)
 	}
 }
 

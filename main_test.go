@@ -198,6 +198,37 @@ func TestWaitForEnterInput(t *testing.T) {
 	}
 }
 
+func TestReadEnterRequiresNewline(t *testing.T) {
+	if !readEnter(strings.NewReader("\n")) {
+		t.Fatal("newline was not recognized as Enter")
+	}
+	for _, input := range []string{"", "text without newline"} {
+		if readEnter(strings.NewReader(input)) {
+			t.Errorf("input %q was recognized as Enter", input)
+		}
+	}
+}
+
+func TestWaitForEnterEOFDoesNotOverride(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		waitForEnter(ctx, strings.NewReader(""))
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatal("EOF released the Enter wait")
+	case <-time.After(25 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("stdin wait did not return after cancellation")
+	}
+}
+
 func TestSecondInterruptTerminates(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Windows does not support sending os.Interrupt to another process")

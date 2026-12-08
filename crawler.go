@@ -360,6 +360,14 @@ func (c *Crawler) runStoredWorker(wake chan struct{}, done chan struct{}, doneOn
 			}
 			return
 		}
+		if c.browser.connectionLost() {
+			err := fmt.Errorf("chrome browser connection lost while processing %s; work returned for retry", sanitizeLog(work.Link.URL))
+			if retryErr := c.store.retryWork(context.Background(), work.ID); retryErr != nil {
+				err = errors.Join(err, fmt.Errorf("retry interrupted work: %w", retryErr))
+			}
+			fail(err)
+			return
+		}
 		admissions, err := c.store.commitWork(c.requestContext(), work.ID, task.discoveries, task.results, task.statDeltas())
 		if err != nil {
 			_ = c.store.retryWork(context.Background(), work.ID)
